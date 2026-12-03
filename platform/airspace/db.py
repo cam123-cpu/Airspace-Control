@@ -6,10 +6,11 @@ Rules (enforced by tests/test_sql_safety.py, which AST-scans the package):
   * every tenant-owned table carries tenant_id and every query on it filters by tenant_id;
   * composite foreign keys (tenant_id, id) make cross-tenant references impossible at the schema level.
 
-Postgres: the same literals work after a mechanical `?` -> `%s` (psycopg) swap. ops/postgres/schema.sql adds
-row-level security as a second, independent isolation layer: every transaction must first run
-`SET LOCAL app.tenant_id = <tenant>` (see ops/postgres/README.md), and the database itself hides other
-tenants' rows even if a query forgets its tenant filter.
+The app runs on SQLite. Here tenant isolation rests on the tenant filters above and the composite foreign keys;
+there is no row-level security. ops/postgres/schema.sql is the prepared production schema: the same literals work
+after a mechanical `?` -> `%s` (psycopg) swap, and it adds row-level security as a second, independent layer (every
+transaction first runs `SET LOCAL app.tenant_id = <tenant>`, see ops/postgres/README.md). That layer is tested
+against PostgreSQL in CI but is NOT active until the app is moved onto Postgres, which has not been done yet.
 """
 from __future__ import annotations
 

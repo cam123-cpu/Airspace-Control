@@ -25,7 +25,8 @@ airspace/
   net.py              client IP and scheme from trusted proxies only
 tests/                160 tests (pytest): SQL-safety scan, injection probes, fuzzing, route and model inventories,
                       encryption, cookie/CSRF, bot challenge, HTTPS, repo secret scan, Postgres RLS (needs a server)
-ops/postgres/         production schema with row-level security, roles and SECURITY DEFINER auth lookups
+ops/postgres/         prepared production schema with row-level security, roles and SECURITY DEFINER auth lookups
+                      (tested in CI, not used by the app yet: the app runs on SQLite, without RLS)
 ops/                  Dockerfile (distroless, non-root), compose, key-rotation runbook
 ```
 
