@@ -7,7 +7,7 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
-from .base import Box, SchemaError, Writer, cls_of, index_images, read_image
+from .base import Box, SchemaError, Writer, cls_of, index_images, inside, read_image
 
 
 def convert(src: Path, out_root: Path, ds: dict, class_map: dict | None = None, frame_step: int = 1,
@@ -40,7 +40,7 @@ def convert(src: Path, out_root: Path, ds: dict, class_map: dict | None = None, 
                 continue
             fn = str(im.get("file_name", ""))
             cand = [jp.parent / fn, jp.parent / "images" / fn, jp.parent.parent / "images" / fn]
-            ip = next((c for c in cand if c.is_file()), None) or imgs.get(Path(fn).name)
+            ip = next((c for c in cand if c.is_file() and inside(src, c)), None) or imgs.get(Path(fn).name)
             if ip is None:
                 raise SchemaError(f"{jp}: image '{fn}' not found")
             seq = str(im.get("video_id") or im.get("sequence") or Path(fn).parent.as_posix() or jp.stem)

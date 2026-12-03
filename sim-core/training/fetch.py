@@ -28,8 +28,13 @@ from urllib.parse import urlparse
 from .common import (CatalogError, ManifestRow, dataset_by_id, file_md5, load_catalog, safe_extract,
                      safe_join, safe_name, write_manifest)
 
-ALLOWED_HOSTS = ("zenodo.org", "figshare.com", "figsharecdn.com", "amazonaws.com", "pixabay.com",
+ALLOWED_HOSTS = ("zenodo.org", "figshare.com", "figsharecdn.com", "pixabay.com",
                  "pexels.com", "huggingface.co", "hf.co")
+# Amazon S3 only for figshare's own file bucket (ndownloader redirects there). "amazonaws.com" as a suffix used to
+# admit any bucket anyone owns. Exact hosts; for path-style hosts the bucket is checked as the first path segment.
+S3_BUCKET = "pfigshare-u-files"
+S3_HOSTS = {f"{S3_BUCKET}.s3.amazonaws.com": None, f"{S3_BUCKET}.s3.eu-west-1.amazonaws.com": None,
+            "s3-eu-west-1.amazonaws.com": S3_BUCKET, "s3.eu-west-1.amazonaws.com": S3_BUCKET}
 MAX_FILE_BYTES = 200 * 1024 ** 3      # refuse single files over 200 GB
 USER_AGENT = "dronesim-training-fetch/1.0 (+research; contact via repo)"
 MIN_INTERVAL_S = 1.0                  # polite default between API calls
@@ -59,9 +64,19 @@ def check_url(url: str) -> str:
     if u.scheme != "https":
         raise FetchError(f"refusing non-HTTPS URL: {url}")
     host = (u.hostname or "").lower()
+    if host in S3_HOSTS:
+        bucket = S3_HOSTS[host]
+        if bucket is None or u.path.split("/")[1:2] == [bucket]:
+            return url
+        raise FetchError(f"S3 bucket not on allowlist: {host}{u.path.split('?')[0][:80]}")
     if not any(host == h or host.endswith("." + h) for h in ALLOWED_HOSTS):
         raise FetchError(f"host not on allowlist: {host}")
     return url
+
+
+def _redact(url: str) -> str:
+    """URL without its query string: API keys travel as query parameters (Pixabay) and must not reach logs."""
+    return url.split("?", 1)[0]
 
 
 def _session():
@@ -74,15 +89,22 @@ def _session():
 def get_json(url: str, params: dict | None = None, session=None) -> dict:
     check_url(url)
     s = session or _session()
+    import requests
     for attempt in range(5):
         _throttle()
-        r = s.get(url, params=params, timeout=60)
-        if r.status_code == 429:
-            time.sleep(min(60, 2 ** attempt * 5))
-            continue
-        r.raise_for_status()
-        return r.json()
-    raise FetchError(f"rate limited repeatedly: {url}")
+        try:
+            r = s.get(url, params=params, timeout=60)
+            if r.status_code == 429:
+                time.sleep(min(60, 2 ** attempt * 5))
+                continue
+            r.raise_for_status()
+            return r.json()
+        except (requests.RequestException, ValueError) as e:
+            # requests puts the full URL, query string and API key included, into its exception text; report
+            # without it and without chaining the original exception into the traceback
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            raise FetchError(f"request to {_redact(url)} failed: {type(e).__name__}" + (f" (HTTP {status})" if status else "")) from None
+    raise FetchError(f"rate limited repeatedly: {_redact(url)}")
 
 
 def download(url: str, dest: Path, size: int | None = None, md5: str | None = None, session=None,

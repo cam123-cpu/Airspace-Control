@@ -43,10 +43,15 @@ class FailureTracker:
         with self._lock:
             lst = [t for t in self._f.get(key, []) if now - t < WINDOW_S]
             lst.append(now)
+            if key not in self._f and len(self._f) >= self._max:
+                # bounded memory: drop keys whose failures have all aged out; failing that, the 10% whose latest
+                # failure is oldest. Never insertion order, which let a flood of new keys reset an active target.
+                stale = [k for k, v in self._f.items() if not v or now - v[-1] >= WINDOW_S]
+                if len(stale) < max(1, len(self._f) // 10):
+                    stale = sorted(self._f, key=lambda k: self._f[k][-1] if self._f[k] else 0.0)[: max(1, len(self._f) // 10)]
+                for k in stale:
+                    del self._f[k]
             self._f[key] = lst[-50:]
-            if len(self._f) > self._max:
-                for k in list(self._f)[: len(self._f) // 10]:
-                    self._f.pop(k, None)
 
     def count(self, key: str, now: float | None = None) -> int:
         now = time.time() if now is None else now
@@ -170,6 +175,8 @@ class HostedCaptchaVerifier:
             raise ValueError("unknown provider")
         self.kind = kind
 
+    TIMEOUT_S = 3       # runs in a worker thread (audit M4), and a slow provider fails closed after this
+
     def verify(self, s: Settings, db: DB, payload: dict, ip: str) -> bool:
         token = payload.get("token", "")
         if not isinstance(token, str) or not 1 <= len(token) <= 2048:
@@ -178,7 +185,7 @@ class HostedCaptchaVerifier:
         req = urllib.request.Request(self.ENDPOINTS[self.kind], data=data, method="POST",
                                      headers={"content-type": "application/x-www-form-urlencoded"})
         try:
-            with urllib.request.urlopen(req, timeout=5) as r:  # nosec B310: fixed https provider URL, not user input
+            with urllib.request.urlopen(req, timeout=self.TIMEOUT_S) as r:  # nosec B310: fixed https provider URL, not user input
                 body = json.loads(r.read(65536))
         except (OSError, ValueError):
             return False                       # provider unreachable: fail closed

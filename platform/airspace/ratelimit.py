@@ -22,21 +22,33 @@ if TYPE_CHECKING:
 
 class RateLimiter:
     def __init__(self, max_keys: int = 100_000):
-        self._b: dict[str, tuple[float, float]] = {}
+        self._b: dict[str, tuple[float, float, float, float]] = {}    # key -> (tokens, last, rate, burst)
         self._lock = threading.Lock()
         self._max = max_keys
 
-    def allow(self, key: str, rate_per_s: float, burst: int, now: float | None = None) -> bool:
+    def allow(self, key: str, rate_per_s: float, burst: float, now: float | None = None, cost: float = 1.0) -> bool:
         now = time.monotonic() if now is None else now
         with self._lock:
-            tokens, last = self._b.get(key, (float(burst), now))
-            tokens = min(float(burst), tokens + (now - last) * rate_per_s)
-            ok = tokens >= 1.0
-            self._b[key] = (tokens - 1.0 if ok else tokens, now)
-            if len(self._b) > self._max:  # bounded memory under key-flooding
-                for k in list(self._b)[: len(self._b) // 10]:
-                    self._b.pop(k, None)
+            b = self._b.get(key)
+            tokens = float(burst) if b is None else min(float(burst), b[0] + (now - b[1]) * rate_per_s)
+            ok = tokens >= cost
+            if b is None and len(self._b) >= self._max:
+                self._evict(now)
+            self._b[key] = (tokens - cost if ok else tokens, now, rate_per_s, float(burst))
             return ok
+
+    def _evict(self, now: float) -> None:
+        """Bounded memory under key flooding. The old code dropped the oldest 10% of keys, which let an attacker
+        reset a limited key by flooding new ones. Now: drop every bucket that has refilled completely (forgetting
+        it changes nothing), and at least 10% of keys, topped up with those closest to full, so the most-limited keys
+        are kept and the sweep runs at most once per 10% of capacity."""
+        level = {k: min(1.0, (t + (now - last) * rate) / burst) for k, (t, last, rate, burst) in self._b.items()}
+        drop = [k for k, v in level.items() if v >= 1.0]
+        want = max(1, len(level) // 10)
+        if len(drop) < want:
+            drop = sorted(level, key=level.__getitem__, reverse=True)[:want]
+        for k in drop:
+            del self._b[k]
 
     def reset(self) -> None:
         with self._lock:
@@ -53,12 +65,20 @@ LIMITS = {
     "api_user": (10.0, 60),
     "ingest_device": (20.0, 100),
     "mcp_token": (2.0, 20),
+    "user_create_tenant": (0.1, 30),   # account creation per tenant (also slows cross-tenant email probing, audit L2)
+    "challenge_ip": (0.5, 20),         # proof-of-work challenges issued per source IP
 }
 
 
 def check(bucket: str, key: str) -> bool:
     rate, burst = LIMITS[bucket]
     return LIMITER.allow(f"{bucket}:{key}", rate, burst)
+
+
+def check_rate(bucket: str, key: str, rate: float, burst: float, cost: float = 1.0) -> bool:
+    """A bucket whose rate comes from configuration (per-tenant quotas). `cost` lets one request take several
+    tokens, e.g. one per track in a telemetry batch."""
+    return LIMITER.allow(f"{bucket}:{key}", rate, burst, cost=cost)
 
 
 SHARED_IDLE_S = 3600        # a bucket untouched this long is full again, so its row can go

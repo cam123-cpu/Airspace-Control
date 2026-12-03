@@ -19,26 +19,28 @@ ANY = object()
 FORBIDDEN = frozenset({
     "pw_hash", "password", "password_hash", "salt", "totp_secret", "totp_last_step", "token_hash", "id_hash",
     "code_hash", "refresh_token_hash", "family_id", "storage_key", "public_key", "private_key", "pepper",
-    "failed_count", "locked_until", "tenant_secret", "data_key", "jwt_key", "seq_internal",
+    "failed_count", "locked_until", "tenant_secret", "data_key", "jwt_key", "seq_internal", "enroll_code_hash", "sealed",
 })
 
 _ALERT = {"id": None, "site_id": None, "ext_track_id": None, "severity": None, "title": None, "remote_id_text": None,
           "status": None, "created_at": None, "ack_by": None, "ack_at": None, "resolved_by": None, "resolved_at": None,
           "resolution_note": None, "legal_hold": None}
 _TOKENS = {"access_token": None, "token_type": None, "expires_in": None, "refresh_token": None, "csrf_token": None}
-_APPROVAL_RESULT = {"id": None, "status": None, "expires_at": None, "grant_for_requester": None}
+_APPROVAL_RESULT = {"id": None, "status": None, "expires_at": None, "enrollment_code": None, "enrollment_expires_at": None}
 
 SPECS: dict[str, dict] = {
     "healthz": {"ok": None},
     "challenge": {"kind": None, "algorithm": None, "token": None, "difficulty": None, "expires_at": None},
     "login": _TOKENS,
+    "enroll": {"totp_provisioning_uri": None},
     "refresh": _TOKENS,
     "logout": {"ok": None},
     "me": {"id": None, "tenant_id": None, "role": None},
     "sites": {"items": [{"id": None, "name": None, "alert_threshold": None, "created_at": None}]},
     "sensors": {"items": [{"id": None, "kind": None, "enabled": None, "status": None, "last_seen": None}]},
     "alert_list": {"items": [_ALERT], "next_cursor": None},
-    "alert_get": {**_ALERT, "evidence": [{"id": None, "sha256": None, "size": None, "content_type": None, "created_at": None}]},
+    "alert_get": {**_ALERT, "evidence": [{"id": None, "sha256": None, "size": None, "content_type": None, "created_at": None}],
+                  "evidence_next_cursor": None},
     "tracks": {"items": [{"id": None, "ext_track_id": None, "cls": None, "confidence": None, "x": None, "y": None, "z": None,
                           "observed_at": None}]},
     "alert_ack": {"id": None, "status": None},
@@ -49,15 +51,20 @@ SPECS: dict[str, dict] = {
                       "server_sig": None, "created_at": None, "legal_hold": None, "signature_valid": None},
     "approval_create": _APPROVAL_RESULT,
     "approval_list": {"items": [{"id": None, "action": None, "params": ANY, "requested_by": None, "requested_at": None,
-                                 "expires_at": None, "status": None}]},
+                                 "expires_at": None, "status": None}], "next_cursor": None},
     "approval_decide": _APPROVAL_RESULT,
-    "user_create": {"id": None, "role": None, "mfa_required": None, "totp_provisioning_uri": None},
+    "export_grant": {"grant": None, "evidence_id": None, "expires_at": None},
+    "user_create": {"id": None, "role": None, "mfa_required": None, "status": None, "approval_id": None, "enrollment_code": None,
+                    "enrollment_expires_at": None},
     "device_create": {"id": None, "site_id": None},
+    "user_disable": {"id": None, "active": None},
+    "device_revoke": {"id": None, "revoked": None},
     "token_create": {"id": None, "token": None, "expires_at": None},
     "token_revoke": {"id": None, "revoked": None},
     "audit_list": {"items": [{"seq": None, "ts": None, "actor": None, "action": None, "target": None, "detail": ANY, "hash": None}]},
-    "audit_verify": {"ok": None, "records": None, "head": None, "broken_at_seq": None},
-    "ingest_telemetry": {"accepted": {"sensors": None, "tracks": None, "alerts": None}, "alert_ids": ANY},
+    "audit_verify": {"ok": None, "records": None, "head": None, "broken_at_seq": None, "complete": None},
+    "ingest_telemetry": {"accepted": {"sensors": None, "tracks": None, "alerts": None}, "alert_ids": ANY,
+                         "dropped_disabled_sensor": {"sensors": None, "tracks": None, "alerts": None}, "below_threshold": None},
     "ingest_evidence": {"id": None, "sha256": None},
     "error": {"error": None, "message": None, "request_id": None,
               "challenge": {"kind": None, "algorithm": None, "token": None, "difficulty": None, "expires_at": None}},

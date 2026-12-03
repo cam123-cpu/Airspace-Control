@@ -22,7 +22,7 @@ Guards go to the drop zone; police go to the pilot.
 |---|---|---|
 | [Prison Airspace Sim](apps/simulator) | A 3D model of one site. Radar, RF, acoustic and camera sensors are simulated from published specs, fused into tracks, and attacked with red-team scenarios. | WebGL2 (hand-written), Canvas 2D, plain JavaScript |
 | [Drone Watch Live](apps/drone-watch-live) | Point a phone, webcam or CCTV feed at the sky. It tracks objects, separates drones from birds by wingbeat, and exports labels for training. | JavaScript, ONNX Runtime Web |
-| [Platform](platform) | Multi-tenant backend for operators, on-site sensor boxes and AI agents (over MCP). Independently pen-tested. | Starlette, Ed25519, SQLite (Postgres with row-level security in production) |
+| [Platform](platform) | Multi-tenant backend for operators, on-site sensor boxes and AI agents (over MCP). Independently pen-tested. | Starlette, Ed25519, SQLite (a Postgres schema with row-level security is prepared, not yet in use) |
 | [sim-core](sim-core) | Python simulator, synthetic training data, Monte Carlo evaluation, red-team suite, cloud GPU training pipeline. | NumPy, OpenCV, Ultralytics on GPU |
 | [browser-model](ml/browser-model) | A 49 KB classifier trained on the simulator's own camera frames, running inside the sim page. | scikit-learn, int8 export to JS |
 
@@ -125,7 +125,7 @@ The fusion engine adds up evidence from all four, keeps the camera on whichever 
 The platform follows a [threat model](docs/security/THREAT_MODEL.md) and an [architecture document](docs/ARCHITECTURE.md) that maps every threat to a control. It was then attacked by a separate tester working only from the source code.
 
 - **Queries:** every database query takes bound parameters. A static check fails the build on any query assembled from strings.
-- **Tenant isolation:** each request's tenant comes from its verified login, never from the request body. Foreign keys and Postgres row-level security enforce the same boundary in the database.
+- **Tenant isolation:** each request's tenant comes from its verified login, never from the request body. Composite foreign keys enforce the same boundary in the database. Postgres row-level security is designed and tested (`platform/ops/postgres`) but not active: the app still runs on SQLite.
 - **Logins:**
   - Passwords are hashed with scrypt and a server-side pepper.
   - Supervisors and operators need two-factor codes.

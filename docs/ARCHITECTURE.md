@@ -79,7 +79,7 @@ flowchart LR
 - **Where tenant_id comes from:** always the verified principal (the user's JWT plus a DB re-check, the device record, or the API-token record). Never from a path, query string or body. Bodies carrying `tenant_id` are rejected by `extra="forbid"`.
 - **Every query is scoped:** each query on a tenant-owned table has `tenant_id = ?`. Lookups by id return 404 for other tenants' objects, so their existence isn't revealed.
 - **Schema-level isolation:** composite foreign keys `(tenant_id, site_id) → sites(tenant_id, id)` make cross-tenant references impossible even if application code has a bug. `test_composite_fk_blocks_cross_tenant_rows` proves it.
-- **Second wall in production:** Postgres row-level security. `SET app.tenant_id` per transaction, with a policy `tenant_id = current_setting('app.tenant_id')` on every table, and the app's DB role lacking `BYPASSRLS`.
+- **Second wall in production (planned, not active yet):** Postgres row-level security. The app runs on SQLite today, which has no RLS; `ops/postgres/schema.sql` is tested in CI but the app does not use it yet. `SET app.tenant_id` per transaction, with a policy `tenant_id = current_setting('app.tenant_id')` on every table, and the app's DB role lacking `BYPASSRLS`.
 - **Platform auditor:** the one cross-tenant role. It is read-only and limited to the audit log and chain verification.
 
 ---

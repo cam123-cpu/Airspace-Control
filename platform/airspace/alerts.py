@@ -26,21 +26,29 @@ def _open(r: dict, tenant_id: str) -> dict:
             r[col] = "[unreadable: integrity check failed]"
     return r
 
+def nonneg_int(v: Any, name: str) -> int:
+    """A query parameter that must be a plain non-negative integer SQLite can store (audit L4: a 30-digit value
+    used to reach SQLite and fail with a 500)."""
+    s = str(v if v not in (None, "") else 0)
+    if not (s.isascii() and s.isdigit() and len(s) <= 18):
+        raise Invalid(f"bad {name}")
+    return int(s)
+
+
 def _limit(n: Any) -> int:
-    try:
-        n = int(n)
-    except (TypeError, ValueError):
+    s = str(n)
+    if not (s.isascii() and s.isdigit() and len(s) <= 6):
         raise Invalid("limit must be an integer")
-    return max(1, min(MAX_PAGE, n))
+    return max(1, min(MAX_PAGE, int(s)))
 
 
 def _cursor(c: Any) -> int:
     if c in (None, ""):
         return 2 ** 62
-    try:
-        v = int(c)
-    except (TypeError, ValueError):
+    s = str(c)
+    if not (s.isascii() and s.isdigit() and len(s) <= 19):
         raise Invalid("bad cursor")
+    v = int(s)
     if not 0 < v < 2 ** 62:
         raise Invalid("bad cursor")
     return v
@@ -79,16 +87,32 @@ def list_alerts(db: DB, p: Principal, status: str | None = None, site_id: str | 
     return {"items": rows, "next_cursor": nxt}
 
 
-def get_alert(db: DB, p: Principal, alert_id: str) -> dict:
+def get_alert(db: DB, p: Principal, alert_id: str, evidence_limit: Any = MAX_PAGE, evidence_cursor: Any = None) -> dict:
     require(p, "alerts.read")
+    lim = _limit(evidence_limit)
+    after_ts, after_id = _evidence_cursor(evidence_cursor)
     r = db.one(
         "SELECT id, site_id, ext_track_id, severity, title, remote_id_text, status, created_at, ack_by, ack_at, resolved_by, resolved_at, resolution_note, legal_hold "
         "FROM alerts WHERE tenant_id = ? AND id = ?", (p.tenant_id, alert_id))
     if not r:
         raise NotFound()
     _open(r, p.tenant_id)
-    r["evidence"] = db.q("SELECT id, sha256, size, content_type, created_at FROM evidence WHERE tenant_id = ? AND alert_id = ? ORDER BY created_at", (p.tenant_id, alert_id))
+    # audit M3: bounded page with a keyset cursor (an alert can collect evidence from a device without limit)
+    r["evidence"] = db.q("SELECT id, sha256, size, content_type, created_at FROM evidence WHERE tenant_id = ? AND alert_id = ? "
+                         "AND (created_at > ? OR (created_at = ? AND id > ?)) ORDER BY created_at, id LIMIT ?",
+                         (p.tenant_id, alert_id, after_ts, after_ts, after_id, lim))
+    last = r["evidence"][-1] if len(r["evidence"]) == lim else None
+    r["evidence_next_cursor"] = f"{last['created_at']}.{last['id']}" if last else None
     return r
+
+
+def _evidence_cursor(c: Any) -> tuple[int, str]:
+    if c in (None, ""):
+        return -1, ""
+    ts, _, eid = str(c).partition(".")
+    if not (ts.isascii() and ts.isdigit() and len(ts) <= 18 and 6 <= len(eid) <= 64 and eid.isascii() and eid.isalnum()):
+        raise Invalid("bad cursor")
+    return int(ts), eid
 
 
 def acknowledge(db: DB, p: Principal, alert_id: str, now: int | None = None, via: str = "api") -> dict:
@@ -132,10 +156,7 @@ def set_legal_hold(db: DB, p: Principal, alert_id: str, hold: bool, now: int | N
 
 def list_tracks(db: DB, p: Principal, site_id: str, since: Any = 0, limit: Any = 100) -> list[dict]:
     require(p, "tracks.read")
-    try:
-        since_i = int(since or 0)
-    except (TypeError, ValueError):
-        raise Invalid("bad since")
+    since_i = nonneg_int(since, "since")
     if not db.one("SELECT id FROM sites WHERE tenant_id = ? AND id = ?", (p.tenant_id, site_id)):
         raise NotFound()
     return db.q("SELECT id, ext_track_id, cls, confidence, x, y, z, observed_at FROM tracks WHERE tenant_id = ? AND site_id = ? AND observed_at >= ? "

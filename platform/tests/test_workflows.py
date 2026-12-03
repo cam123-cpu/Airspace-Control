@@ -93,8 +93,15 @@ def test_evidence_export_needs_two_people_and_one_time_grant(env, stored_evidenc
     _, eid = stored_evidence
     # no grant -> nothing
     assert env.get(f"/api/v1/evidence/{eid}/download", headers=env.h(env.A, "supervisor")).status_code == 404
-    _, r = _approve(env, env.A, "supervisor", {"action": "export_evidence", "evidence_id": eid, "reason": "court request 22-118"})
-    grant = r.json()["grant_for_requester"]
+    apid, r = _approve(env, env.A, "supervisor", {"action": "export_evidence", "evidence_id": eid, "reason": "court request 22-118"})
+    assert r.status_code == 200 and "grant" not in r.text            # audit L1: nothing for the approver
+    # only the requester can collect the grant, and only once
+    assert env.post(f"/api/v1/approvals/{apid}/grant", headers=env.h(env.A, "supervisor2")).status_code == 404
+    assert env.post(f"/api/v1/approvals/{apid}/grant", headers=env.h(env.B, "supervisor")).status_code == 404
+    g = env.post(f"/api/v1/approvals/{apid}/grant", headers=env.h(env.A, "supervisor"))
+    assert g.status_code == 200 and g.json()["evidence_id"] == eid
+    grant = g.json()["grant"]
+    assert env.post(f"/api/v1/approvals/{apid}/grant", headers=env.h(env.A, "supervisor")).status_code == 404
     # the approver can't use the requester's grant
     assert env.get(f"/api/v1/evidence/{eid}/download", headers={**env.h(env.A, "supervisor2"), "X-Export-Grant": grant}).status_code == 404
     d = env.get(f"/api/v1/evidence/{eid}/download", headers={**env.h(env.A, "supervisor"), "X-Export-Grant": grant})
@@ -115,8 +122,9 @@ def test_evidence_file_tamper_detected(env, stored_evidence):
         fh.write(b"\xff\xd8\xffX")
         fh.seek(20)
         fh.write(b"TAMPERED")
-    _, r = _approve(env, env.A, "supervisor", {"action": "export_evidence", "evidence_id": eid, "reason": "x"})
-    d = env.get(f"/api/v1/evidence/{eid}/download", headers={**env.h(env.A, "supervisor"), "X-Export-Grant": r.json()["grant_for_requester"]})
+    apid, _ = _approve(env, env.A, "supervisor", {"action": "export_evidence", "evidence_id": eid, "reason": "x"})
+    grant = env.post(f"/api/v1/approvals/{apid}/grant", headers=env.h(env.A, "supervisor")).json()["grant"]
+    d = env.get(f"/api/v1/evidence/{eid}/download", headers={**env.h(env.A, "supervisor"), "X-Export-Grant": grant})
     assert d.status_code == 422
 
 
@@ -134,7 +142,8 @@ def test_audit_chain_verifies_and_detects_tampering(env, new_alert):
     # simulate an attacker with raw DB access who drops the triggers and edits a record
     db.conn.execute("DROP TRIGGER audit_no_update")
     db.x("UPDATE audit_log SET actor = 'someone-else' WHERE seq = (SELECT MIN(seq) FROM audit_log WHERE tenant_id = ?)", (env.A.id,))
-    res = audit.verify(db, env.A.id)
+    # the HTTP call above stored a checkpoint; records older than it are re-checked by a full verification
+    res = audit.verify(db, env.A.id, full=True)
     db.conn.execute("CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit_log BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END")
     db.close()
     assert res["ok"] is False
@@ -158,7 +167,7 @@ def test_retention_purges_but_respects_legal_hold(env, new_alert):
         env.post(f"/api/v1/alerts/{aid}/resolve", headers=env.h(env.A, "operator"), json={"note": "handled"})
     db = env.db()
     db.x("UPDATE alerts SET created_at = ? WHERE id IN (?, ?)", (old, a_keep, a_purge))
-    db.x("UPDATE tracks SET observed_at = ? WHERE tenant_id = ?", (old, env.A.id))
+    db.x("UPDATE tracks SET created_at = ? WHERE tenant_id = ?", (old, env.A.id))     # purged by arrival time (L3)
     db.close()
     assert env.post(f"/api/v1/alerts/{a_keep}/legal-hold", headers=env.h(env.A, "tenant_admin"), json={"hold": True}).status_code == 200
     db = env.db()

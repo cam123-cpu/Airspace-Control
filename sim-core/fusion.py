@@ -149,6 +149,7 @@ class Fusion:
         self.ac_hist = {k: [] for k in range(len(self.ac_pos))}
         self.cam_health = []
         self._spoof_keys = set()
+        self._fault_t = {}
 
     # ------------------------------------------------------------ alerts helpers
     def _spoof(self, t, typ, key, **kw):
@@ -165,6 +166,14 @@ class Fusion:
         elif not bad and k in self.degraded:
             del self.degraded[k]
             self.sensor_alerts.append({"t": t, "sensor": sensor, "node": node, "state": "recovered", "reason": reason})
+
+    def _fault(self, t, sensor, reason):
+        """A sensor or model produced values the fusion had to throw away (NaN/inf). Reported, at most once per
+        10 s per (sensor, reason), so a broken input is visible to the operator instead of silently ignored."""
+        last = self._fault_t.get((sensor, reason))
+        if last is None or t - last >= 10.0:
+            self._fault_t[(sensor, reason)] = t
+            self.sensor_alerts.append({"t": t, "sensor": sensor, "node": 0, "state": "fault", "reason": reason})
 
     def degraded_any(self):
         return bool(self.degraded)
@@ -200,6 +209,21 @@ class Fusion:
         return used_t, used_m
 
     def update_radar(self, t, dets):
+        # audit M5: one NaN in a plot used to poison a track for good (np.clip passes NaN, so p stayed NaN and the
+        # track could never alert). Plots with a non-finite position or covariance are dropped; a non-finite
+        # micro-Doppler value is dropped from an otherwise good plot. Either way the operator gets a sensor fault.
+        clean = []
+        for d in dets:
+            pos, cov = np.asarray(d["pos"], float), np.asarray(d["cov"], float)
+            if not (np.all(np.isfinite(pos)) and np.all(np.isfinite(cov))):
+                self._fault(t, "radar", "non-finite plot position/covariance dropped")
+                continue
+            md = d.get("md")
+            if md is not None and not np.isfinite(md):
+                self._fault(t, "radar", "non-finite micro-Doppler value dropped")
+                d = {**d, "md": None}
+            clean.append(d)
+        dets = clean
         meas = [(d["pos"], d["cov"], d["tid"], d.get("md") if self.use_md else None) for d in dets]
         need = 3
         if self.hardened:
@@ -320,21 +344,27 @@ class Fusion:
             radar_ok = (near is not None and np.linalg.norm(near.pos - z) <= 40 and near.status == "confirmed"
                         and sum(near.hits[-6:]) >= 3)
             self._rid_radar_check(t, m, radar_ok)
+            # audit M5: a claim that fewer than two DF nodes heard (consistent is None) is only a claim. It used to
+            # add the full +6 Remote ID logit to whatever radar track sat within 40 m (a bird went from p 0.01 to
+            # 0.86) and pull that track toward the claimed position. Now unverified claims are logged on a nearby
+            # track for the evidence record but move nothing and count for nothing.
             if near is not None and np.linalg.norm(near.pos - z) <= 40:
-                near.update(z, R)
+                if consistent:
+                    near.update(z, R)
             elif consistent:   # DF bearings show the broadcast really comes from the claimed spot (radar shadow?)
                 near = Track(t, z, R); self.tracks.append(near)   # tentative until radar or DF keeps corroborating
             else:
                 continue       # unverifiable and uncorroborated: RID alone never creates or confirms a track
+            if not consistent:
+                # evidence log only: no RID evidence, no position, no pilot dispatch, no serial on the track
+                near.rid_unverified_claims = getattr(near, "rid_unverified_claims", 0) + 1
+                continue
             near.last = t; near.rid_serials.add(m["serial"])
             near.rid_claims = getattr(near, "rid_claims", 0) + 1
-            if not (radar_ok or consistent):
-                continue       # keep for the evidence log only: no RID evidence, no pilot dispatch
             near.rid = True
-            if consistent:
-                near.rid_verified = True
-                if near.status != "confirmed" and getattr(near, "rid_claims", 0) >= 3:
-                    near.status = "confirmed"      # three DF-verified claims from the same airborne spot
+            near.rid_verified = True
+            if near.status != "confirmed" and getattr(near, "rid_claims", 0) >= 3:
+                near.status = "confirmed"      # three DF-verified claims from the same airborne spot
             near.tid_counts[m["tid"]] = near.tid_counts.get(m["tid"], 0) + 1
             near.rid_ops.append(m["op"][:2]); del near.rid_ops[:-200]
         by_em = {}
@@ -520,6 +550,7 @@ class Fusion:
         score = float(obs["score"])
         if not np.isfinite(score):          # P-1: a broken model must not poison evidence
             self.camera_faults = getattr(self, "camera_faults", 0) + 1
+            self._fault(t, "camera", "non-finite classifier score")
             return
         s = np.clip(score, 1e-4, 1 - 1e-4)
         tr.cam.append(float(np.clip(np.log(s / (1 - s)), -3, 3))); del tr.cam[:-200]
@@ -620,6 +651,11 @@ class Fusion:
                 # (camera blinded) + hover at/over the fence + rotor noise heard there = treat as a drone
                 tr.parts["degraded_policy"] = 2.5 if (("camera", 0) in self.degraded and tr.hover_seen
                                                       and inside_fence(x[0], x[1], 60) and tr.ac > 0.25) else 0.0
+            bad = [k for k, v in tr.parts.items() if not np.isfinite(v)]
+            if bad:                         # audit M5: never let one broken input turn the score into NaN
+                self._fault(t, "fusion", "non-finite evidence (" + ",".join(sorted(bad)) + ") ignored")
+                for k in bad:
+                    tr.parts[k] = 0.0
             L = PRIOR_LOGIT + sum(tr.parts.values())
             tr.p = float(1 / (1 + np.exp(-L)))
             if np.linalg.norm(x[:2]) < ALERT_RADIUS:

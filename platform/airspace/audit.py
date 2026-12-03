@@ -39,12 +39,40 @@ def _scrub(d: dict[str, Any]) -> dict[str, Any]:
     return {k: ("[redacted]" if k.lower() in _SECRET_KEYS else v) for k, v in d.items()}
 
 
-def verify(db: DB, tenant_id: str) -> dict[str, Any]:
-    prev = GENESIS
-    n = 0
-    for r in db.q("SELECT seq, tenant_id, ts, actor, action, target, detail, prev_hash, hash FROM audit_log WHERE tenant_id = ? ORDER BY seq", (tenant_id,)):
-        if r["prev_hash"] != prev or _record_hash(prev, r["tenant_id"], r["ts"], r["actor"], r["action"], r["target"], r["detail"]) != r["hash"]:
-            return {"ok": False, "records": n, "broken_at_seq": r["seq"]}
-        prev = r["hash"]
-        n += 1
-    return {"ok": True, "records": n, "head": prev}
+VERIFY_MAX_ROWS = 100_000      # rows checked per call; a longer chain resumes from the checkpoint on the next call
+_BATCH = 5_000
+
+
+def verify(db: DB, tenant_id: str, full: bool = False, max_rows: int = VERIFY_MAX_ROWS) -> dict[str, Any]:
+    """Check the hash chain. Incremental (audit M3): start from the stored checkpoint (re-checking that record),
+    verify at most `max_rows` newer records and move the checkpoint forward. `full=True` restarts from genesis,
+    which is what re-checks records older than the checkpoint."""
+    cp = None if full else db.one("SELECT seq, hash, records FROM audit_checkpoints WHERE tenant_id = ?", (tenant_id,))
+    if cp:
+        r = db.one("SELECT seq, tenant_id, ts, actor, action, target, detail, prev_hash, hash FROM audit_log WHERE tenant_id = ? AND seq = ?",
+                   (tenant_id, cp["seq"]))
+        if not r or r["hash"] != cp["hash"] or _record_hash(r["prev_hash"], r["tenant_id"], r["ts"], r["actor"], r["action"],
+                                                           r["target"], r["detail"]) != r["hash"]:
+            return {"ok": False, "records": cp["records"], "broken_at_seq": cp["seq"]}
+        prev, n, after = cp["hash"], cp["records"], cp["seq"]
+    else:
+        prev, n, after = GENESIS, 0, 0
+    start_n, checked = n, 0
+    while checked < max_rows:
+        rows = db.q("SELECT seq, tenant_id, ts, actor, action, target, detail, prev_hash, hash FROM audit_log WHERE tenant_id = ? AND seq > ? "
+                    "ORDER BY seq LIMIT ?", (tenant_id, after, min(_BATCH, max_rows - checked)))
+        for r in rows:
+            if r["prev_hash"] != prev or _record_hash(prev, r["tenant_id"], r["ts"], r["actor"], r["action"], r["target"], r["detail"]) != r["hash"]:
+                return {"ok": False, "records": n, "broken_at_seq": r["seq"]}
+            prev, after = r["hash"], r["seq"]
+            n += 1
+        checked += len(rows)
+        if len(rows) < _BATCH:
+            break
+    complete = checked < max_rows
+    if after and (n != start_n or full):
+        with db.tx():
+            db.x("INSERT INTO audit_checkpoints (tenant_id, seq, hash, records, verified_at) VALUES (?, ?, ?, ?, ?) "
+                 "ON CONFLICT (tenant_id) DO UPDATE SET seq = excluded.seq, hash = excluded.hash, records = excluded.records, "
+                 "verified_at = excluded.verified_at", (tenant_id, after, prev, n, int(time.time())))
+    return {"ok": True, "records": n, "head": prev, "complete": complete}

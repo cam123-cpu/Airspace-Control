@@ -10,6 +10,7 @@ Threats addressed (see SECURITY_AUDIT.md):
 import json
 import math
 import os
+import pathlib
 import stat
 import tempfile
 
@@ -55,14 +56,18 @@ def _arg_error(msg):
 
 
 def _has_symlink_component(path):
-    """True if any existing component of `path` (absolute, normalised) is a symlink."""
-    cur = os.path.sep
-    for part in path.strip(os.path.sep).split(os.path.sep):
-        cur = os.path.join(cur, part)
-        if os.path.lexists(cur) and os.path.islink(cur):
-            return True
+    """True if any existing component of `path` (absolute, normalised) is a symlink or a Windows junction.
+
+    Walks the real ancestors, drive or UNC share first. The old walk split on os.sep and rejoined from the root
+    separator, which on Windows turned an absolute path into a drive-relative one ("C:x/y"), so it never looked at
+    the real directories and missed directory symlinks."""
+    p = pathlib.Path(path)
+    isjunction = getattr(os.path, "isjunction", lambda _: False)
+    for cur in [*reversed(p.parents), p]:
         if not os.path.lexists(cur):
             break
+        if os.path.islink(cur) or isjunction(cur):
+            return True
     return False
 
 

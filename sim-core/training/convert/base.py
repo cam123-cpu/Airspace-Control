@@ -136,11 +136,21 @@ def iter_video(path: Path, frame_step: int = 1, wanted: set[int] | None = None,
         cap.release()
 
 
+def inside(root: Path, path: Path) -> bool:
+    """True if `path` resolves (symlinks followed) to somewhere under `root`. Annotation files name the images to
+    import; a name like "../../private.png" or an absolute path must not pull files from outside the dataset."""
+    try:
+        Path(path).resolve().relative_to(Path(root).resolve())
+        return True
+    except ValueError:
+        return False
+
+
 def index_images(root: Path) -> dict[str, Path]:
     """Map file name and stem -> path for every image under root (first one wins)."""
     idx: dict[str, Path] = {}
     for p in sorted(Path(root).rglob("*")):
-        if p.suffix.lower() in IMG_EXT and p.is_file():
+        if p.suffix.lower() in IMG_EXT and p.is_file() and (not p.is_symlink() or inside(root, p)):
             idx.setdefault(p.name, p)
             idx.setdefault(p.stem, p)
     return idx

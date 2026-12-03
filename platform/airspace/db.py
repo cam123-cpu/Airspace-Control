@@ -6,10 +6,11 @@ Rules (enforced by tests/test_sql_safety.py, which AST-scans the package):
   * every tenant-owned table carries tenant_id and every query on it filters by tenant_id;
   * composite foreign keys (tenant_id, id) make cross-tenant references impossible at the schema level.
 
-Postgres: the same literals work after a mechanical `?` -> `%s` (psycopg) swap. ops/postgres/schema.sql adds
-row-level security as a second, independent isolation layer: every transaction must first run
-`SET LOCAL app.tenant_id = <tenant>` (see ops/postgres/README.md), and the database itself hides other
-tenants' rows even if a query forgets its tenant filter.
+The app runs on SQLite. Here tenant isolation rests on the tenant filters above and the composite foreign keys;
+there is no row-level security. ops/postgres/schema.sql is the prepared production schema: the same literals work
+after a mechanical `?` -> `%s` (psycopg) swap, and it adds row-level security as a second, independent layer (every
+transaction first runs `SET LOCAL app.tenant_id = <tenant>`, see ops/postgres/README.md). That layer is tested
+against PostgreSQL in CI but is NOT active until the app is moved onto Postgres, which has not been done yet.
 """
 from __future__ import annotations
 
@@ -215,17 +216,71 @@ CREATE TABLE rate_buckets (                -- shared token buckets for auth limi
 );
 CREATE INDEX ix_rate_buckets_updated ON rate_buckets(updated_at);
 """),
+    (4, """
+-- two-person rule: who provisioned each account, and TOTP enrolment by the user (the seed never goes to an admin)
+ALTER TABLE users ADD COLUMN created_by TEXT;              -- creating user id; NULL = CLI/bootstrap (out of band)
+ALTER TABLE users ADD COLUMN totp_enrolled_at INTEGER;     -- set by the user's first TOTP login
+ALTER TABLE users ADD COLUMN enroll_code_hash TEXT;        -- one-time enrolment code (SHA-256), cleared on use
+ALTER TABLE users ADD COLUMN enroll_expires_at INTEGER;
+UPDATE users SET totp_enrolled_at = created_at WHERE totp_secret IS NOT NULL;
+CREATE TABLE approvals_v4 (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id),
+  action TEXT NOT NULL CHECK (action IN ('disable_sensor','enable_sensor','set_alert_threshold','set_retention','export_evidence','create_user')),
+  params TEXT NOT NULL,
+  requested_by TEXT NOT NULL,
+  requested_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','executed','rejected','expired')),
+  decided_by TEXT,
+  decided_at INTEGER,
+  FOREIGN KEY (tenant_id, requested_by) REFERENCES users(tenant_id, id)
+);
+INSERT INTO approvals_v4 (id, tenant_id, action, params, requested_by, requested_at, expires_at, status, decided_by, decided_at)
+  SELECT id, tenant_id, action, params, requested_by, requested_at, expires_at, status, decided_by, decided_at FROM approvals;
+DROP TABLE approvals;
+ALTER TABLE approvals_v4 RENAME TO approvals;
+CREATE INDEX ix_approvals_scope ON approvals(tenant_id, status, requested_at);
+-- export grants are held for the requester (sealed = encrypted raw grant, cleared once fetched)
+ALTER TABLE export_grants ADD COLUMN approval_id TEXT;
+ALTER TABLE export_grants ADD COLUMN sealed TEXT;
+"""),
+    (5, """
+-- per-tenant quotas (audit M3); a NULL column means "use the platform default" (airspace/quotas.py)
+CREATE TABLE tenant_quotas (
+  tenant_id TEXT PRIMARY KEY REFERENCES tenants(id),
+  max_devices_per_site INTEGER CHECK (max_devices_per_site BETWEEN 1 AND 10000),
+  evidence_bytes_per_day INTEGER CHECK (evidence_bytes_per_day >= 0),
+  ingest_per_s REAL CHECK (ingest_per_s > 0),
+  ingest_burst INTEGER CHECK (ingest_burst >= 1),
+  tracks_per_min INTEGER CHECK (tracks_per_min >= 1),
+  updated_at INTEGER NOT NULL
+);
+-- incremental audit verification: the last record verified for each chain
+CREATE TABLE audit_checkpoints (
+  tenant_id TEXT PRIMARY KEY,               -- a tenant id or '_platform'
+  seq INTEGER NOT NULL,
+  hash TEXT NOT NULL,
+  records INTEGER NOT NULL,
+  verified_at INTEGER NOT NULL
+);
+CREATE INDEX ix_evidence_tenant_created ON evidence(tenant_id, created_at);
+CREATE INDEX ix_evidence_alert ON evidence(tenant_id, alert_id, created_at, id);
+CREATE INDEX ix_tracks_created ON tracks(tenant_id, created_at);
+"""),
 ]
 
 
 class DB:
     """Thin wrapper: one connection per request/unit of work. Only literal SQL + bound params."""
 
-    def __init__(self, path: str):
-        self.conn = sqlite3.connect(path, timeout=10, isolation_level=None, check_same_thread=False)
+    BUSY_MS = 2000      # request paths wait at most this long for the write lock, then answer 503 + Retry-After
+
+    def __init__(self, path: str, busy_ms: int | None = None):
+        busy = self.BUSY_MS if busy_ms is None else busy_ms
+        self.conn = sqlite3.connect(path, timeout=busy / 1000, isolation_level=None, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA foreign_keys = ON")
-        self.conn.execute("PRAGMA busy_timeout = 10000")
+        self.conn.execute("PRAGMA foreign_keys = ON")     # the connect timeout above is SQLite's busy_timeout
         self.conn.execute("PRAGMA secure_delete = ON")
 
     def q(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
@@ -259,7 +314,7 @@ _migrate_lock = threading.Lock()
 
 def migrate(path: str) -> None:
     with _migrate_lock:
-        db = DB(path)
+        db = DB(path, busy_ms=10_000)
         try:
             db.conn.execute("PRAGMA journal_mode = WAL")
             db.conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")

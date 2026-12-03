@@ -12,12 +12,12 @@ import uuid
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from . import audit
+from . import audit, crypto, quotas
 from .auth import Principal
 from .config import Settings
 from .crypto import DecryptError, aad
 from .db import DB
-from .errors import Invalid, NotFound
+from .errors import Invalid, NotFound, TooMany
 from .rbac import require
 
 _MAGIC = {b"\xff\xd8\xff": "image/jpeg", b"\x89PNG\r\n\x1a\n": "image/png"}
@@ -54,6 +54,8 @@ def store(s: Settings, db: DB, dev: Principal, site_id: str, alert_id: str, data
         raise Invalid("only JPEG or PNG evidence is accepted")
     if not db.one("SELECT id FROM alerts WHERE tenant_id = ? AND site_id = ? AND id = ?", (dev.tenant_id, site_id, alert_id)):
         raise NotFound()
+    quota = int(quotas.for_tenant(db, dev.tenant_id)["evidence_bytes_per_day"])
+    _check_evidence_quota(db, dev.tenant_id, len(data), quota, now)
     sha = hashlib.sha256(data).hexdigest()
     eid, key = uuid.uuid4().hex, secrets.token_hex(32)
     sig = base64.b64encode(s.evidence_key.sign(_sig_payload(eid, sha, dev.tenant_id, alert_id, now))).decode()
@@ -63,11 +65,23 @@ def store(s: Settings, db: DB, dev: Principal, site_id: str, alert_id: str, data
     with os.fdopen(fd, "wb") as fh:
         # encrypted at rest (AES-256-GCM), bound to tenant + evidence id; the SHA-256 and signature cover the plaintext
         fh.write(s.keyring().encrypt_blob(data, aad("evidence", dev.tenant_id, eid)))
-    with db.tx():
-        db.x("INSERT INTO evidence (id, tenant_id, site_id, alert_id, sha256, size, content_type, storage_key, server_sig, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-             (eid, dev.tenant_id, site_id, alert_id, sha, len(data), ctype, key, sig, now))
-        audit.append(db, dev.tenant_id, dev.actor, "evidence.stored", eid, {"alert": alert_id, "sha256": sha}, now)
+    try:
+        with db.tx():
+            _check_evidence_quota(db, dev.tenant_id, len(data), quota, now)     # again under the write lock
+            db.x("INSERT INTO evidence (id, tenant_id, site_id, alert_id, sha256, size, content_type, storage_key, server_sig, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 (eid, dev.tenant_id, site_id, alert_id, sha, len(data), ctype, key, sig, now))
+            audit.append(db, dev.tenant_id, dev.actor, "evidence.stored", eid, {"alert": alert_id, "sha256": sha}, now)
+    except BaseException:
+        delete_file(s, key)                    # no row, no file
+        raise
     return {"id": eid, "sha256": sha}
+
+
+def _check_evidence_quota(db: DB, tenant_id: str, size: int, quota: int, now: int) -> None:
+    """Audit M3: evidence bytes per tenant in any rolling 24 hours."""
+    used = db.one("SELECT COALESCE(SUM(size), 0) AS n FROM evidence WHERE tenant_id = ? AND created_at > ?", (tenant_id, now - 86400))["n"]
+    if used + size > quota:
+        raise TooMany("tenant evidence quota exceeded", {"retry_after": 3600})
 
 
 def metadata(s: Settings, db: DB, p: Principal, eid: str) -> dict:
@@ -88,10 +102,13 @@ def verify_signature(s: Settings, r: dict, tenant_id: str) -> bool:
         return False
 
 
-def create_export_grant(db: DB, tenant_id: str, evidence_id: str, user_id: str, now: int) -> str:
+def create_export_grant(db: DB, tenant_id: str, evidence_id: str, user_id: str, now: int, approval_id: str | None = None) -> str:
+    """A one-time download grant for `user_id`. With an approval id, the raw grant is also kept sealed (AES-GCM, bound
+    to tenant + approval) so the requester can collect it later; the database otherwise stores only its hash."""
     raw = "eg_" + secrets.token_urlsafe(24)
-    db.x("INSERT INTO export_grants (id_hash, tenant_id, evidence_id, user_id, expires_at) VALUES (?, ?, ?, ?, ?)",
-         (hashlib.sha256(raw.encode()).hexdigest(), tenant_id, evidence_id, user_id, now + 600))
+    sealed = crypto.active().encrypt_field(raw, crypto.aad("export_grants.sealed", tenant_id, approval_id)) if approval_id else None
+    db.x("INSERT INTO export_grants (id_hash, tenant_id, evidence_id, user_id, expires_at, approval_id, sealed) VALUES (?, ?, ?, ?, ?, ?, ?)",
+         (hashlib.sha256(raw.encode()).hexdigest(), tenant_id, evidence_id, user_id, now + 600, approval_id, sealed))
     return raw
 
 

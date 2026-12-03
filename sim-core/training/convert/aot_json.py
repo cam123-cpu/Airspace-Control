@@ -22,7 +22,7 @@ from pathlib import Path
 
 import cv2
 
-from .base import Box, SchemaError, Writer, cls_of
+from .base import Box, SchemaError, Writer, cls_of, inside
 
 _TYPE = re.compile(r"^[A-Za-z]+")
 
@@ -62,6 +62,8 @@ def convert(src: Path, out_root: Path, ds: dict, class_map: dict | None = None, 
                 if k % max(1, frame_step):
                     continue
                 ip = img_root / fid / name
+                if not inside(src, ip):
+                    raise SchemaError(f"{gt}: image path {fid}/{name} leaves the dataset directory")
                 if not ip.is_file():
                     continue  # partial download: only some flights fetched
                 img = cv2.imread(str(ip), cv2.IMREAD_GRAYSCALE)

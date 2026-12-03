@@ -24,6 +24,8 @@ def test_ack_matrix(env, new_alert, role, expect):
 @pytest.mark.parametrize("path,method,allowed", [
     ("/api/v1/users", "post", {"tenant_admin"}),
     ("/api/v1/devices", "post", {"tenant_admin"}),
+    ("/api/v1/users/abcdef123456/disable", "post", {"tenant_admin"}),
+    ("/api/v1/devices/abcdef123456/revoke", "post", {"tenant_admin"}),
     ("/api/v1/api-tokens", "post", {"tenant_admin"}),
     ("/api/v1/audit", "get", {"tenant_admin"}),
     ("/api/v1/approvals", "get", {"supervisor", "tenant_admin"}),

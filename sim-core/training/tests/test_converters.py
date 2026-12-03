@@ -183,3 +183,28 @@ def test_cli_appends_manifest(tmp_path):
     n2 = run("det_fly", tmp_path / "s", tmp_path / "o")
     rows = list(read_manifest(tmp_path / "o" / "manifest.jsonl"))
     assert n1 == n2 == 1 and len(rows) == 2 and rows[0].commercial_ok == "unclear"
+
+
+def test_coco_json_never_imports_images_from_outside_the_dataset(tmp_path, ds_yes):
+    """Audit L6: file_name is data from the annotation file; an absolute or ../ path must not pull in other files."""
+    secret = tmp_path / "outside" / "private.jpg"
+    secret.parent.mkdir()
+    cv2.imwrite(str(secret), sky())
+    src = tmp_path / "src"
+    src.mkdir()
+    for fn in (str(secret.resolve()), "../outside/private.jpg"):
+        (src / "ann.json").write_text(json.dumps({"images": [{"id": 1, "file_name": fn}], "annotations": [],
+                                                  "categories": [{"id": 1, "name": "drone"}]}))
+        with pytest.raises(SchemaError):
+            get("coco_json").convert(src, tmp_path / "out", ds_yes)
+
+
+def test_aot_json_rejects_paths_leaving_the_dataset(tmp_path, ds_yes):
+    part = tmp_path / "src" / "part1"
+    (part / "ImageSets").mkdir(parents=True)
+    (part / "Images" / "f1").mkdir(parents=True)
+    (tmp_path / "loot.png").write_bytes(b"x")
+    gt = {"samples": {"f1": {"entities": [{"img_name": "../../../../loot.png", "bb": [1, 1, 2, 2], "id": "Drone1"}]}}}
+    (part / "ImageSets" / "groundtruth.json").write_text(json.dumps(gt))
+    with pytest.raises(SchemaError):
+        get("aot_json").convert(tmp_path / "src", tmp_path / "out", ds_yes, frame_step=1)

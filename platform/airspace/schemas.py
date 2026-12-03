@@ -31,6 +31,13 @@ class LoginIn(Strict):
     challenge: ChallengeIn | None = None
 
 
+class EnrollIn(Strict):
+    email: Email
+    password: Annotated[str, StringConstraints(min_length=1, max_length=256)]
+    enrollment_code: Annotated[str, StringConstraints(pattern=r"^en_[A-Za-z0-9_-]{20,64}$")]
+    challenge: ChallengeIn | None = None
+
+
 class RefreshIn(Strict):
     refresh_token: Annotated[str, StringConstraints(pattern=r"^rt_[A-Za-z0-9_-]{20,100}$")]
 
@@ -52,6 +59,7 @@ class TrackIn(Strict):
     y: Coord
     z: Annotated[float, Field(ge=-500, le=10_000, allow_inf_nan=False)]
     observed_at: Epoch
+    sensor_id: Id | None = None            # reporting sensor; data from a disabled sensor is dropped
 
 
 class AlertIn(Strict):
@@ -59,6 +67,8 @@ class AlertIn(Strict):
     severity: Literal["suspect", "alert", "spoof"]
     title: ShortText
     remote_id_text: Annotated[str, StringConstraints(max_length=200)] | None = None   # attacker-controlled over the air
+    confidence: Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)] | None = None   # else taken from the track
+    sensor_id: Id | None = None
 
 
 class TelemetryIn(Strict):

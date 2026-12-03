@@ -4,7 +4,9 @@
   python -m airspace.cli gen-pepper
   python -m airspace.cli bootstrap --tenant "Georgia DOC" --email admin@example.gov
   python -m airspace.cli create-site --tenant tn_... --name "Site A" --sensors radar,rf,acoustic,camera_ir
+  python -m airspace.cli create-user --tenant tn_... --email sup@example.gov --role supervisor   # out-of-band approver
   python -m airspace.cli create-auditor --email auditor@example.gov
+  python -m airspace.cli set-quota --tenant tn_... --tracks-per-min 60000   # per-tenant quotas (see quotas.py)
   python -m airspace.cli purge                         # retention job (cron / k8s CronJob, daily)
   python -m airspace.cli gen-data-key                  # new AES-256 data key for AIRSPACE_DATA_KEYS
   python -m airspace.cli rewrap-data                   # re-encrypt everything under the newest data key
@@ -35,8 +37,17 @@ def main(argv: list[str] | None = None) -> int:
     cs.add_argument("--tenant", required=True)
     cs.add_argument("--name", required=True)
     cs.add_argument("--sensors", default="radar,rf,acoustic,camera_vis,camera_ir,remote_id")
+    cu = sub.add_parser("create-user")
+    cu.add_argument("--tenant", required=True)
+    cu.add_argument("--email", required=True)
+    cu.add_argument("--role", required=True, choices=["viewer", "operator", "supervisor", "tenant_admin"])
     ca = sub.add_parser("create-auditor")
     ca.add_argument("--email", required=True)
+    sq = sub.add_parser("set-quota")
+    sq.add_argument("--tenant", required=True)
+    for f in ("max-devices-per-site", "evidence-bytes-per-day", "ingest-burst", "tracks-per-min"):
+        sq.add_argument("--" + f, type=int)
+    sq.add_argument("--ingest-per-s", type=float)
     sub.add_parser("purge")
     sub.add_parser("gen-data-key")
     sub.add_parser("rewrap-data")
@@ -62,9 +73,16 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "create-site":
             kinds = [k.strip() for k in a.sensors.split(",") if k.strip()]
             print(json.dumps(admin.create_site(db, a.tenant, a.name, kinds), indent=2))
+        elif a.cmd == "create-user":
+            pw = getpass.getpass("Initial password (12+ chars): ")
+            print(json.dumps(admin.provision_user(s, db, a.tenant, a.email, pw, a.role), indent=2))
         elif a.cmd == "create-auditor":
             pw = getpass.getpass("Auditor password (12+ chars): ")
             print(json.dumps(admin.create_platform_auditor(s, db, a.email, pw), indent=2))
+        elif a.cmd == "set-quota":
+            from . import quotas
+            vals = {f: getattr(a, f) for f in quotas.FIELDS if getattr(a, f) is not None}
+            print(json.dumps(quotas.set_quota(db, a.tenant, vals), indent=2))
         elif a.cmd == "purge":
             print(json.dumps(retention.purge(s, db)))
         elif a.cmd == "rewrap-data":
@@ -95,6 +113,10 @@ def rewrap(s, db: DB) -> dict:
             if vals != [r["remote_id_text"], r["resolution_note"]]:
                 db.x("UPDATE alerts SET remote_id_text = ?, resolution_note = ? WHERE id = ?", (vals[0], vals[1], r["id"]))
                 n["alerts"] += 1
+        for g in db.q("SELECT id_hash, tenant_id, approval_id, sealed FROM export_grants WHERE sealed IS NOT NULL"):
+            ad = crypto.aad("export_grants.sealed", g["tenant_id"], g["approval_id"])
+            if ring.field_kid(g["sealed"]) != ring.current:
+                db.x("UPDATE export_grants SET sealed = ? WHERE id_hash = ?", (ring.encrypt_field(ring.decrypt_field(g["sealed"], ad), ad), g["id_hash"]))
     for e in db.q("SELECT id, tenant_id, storage_key FROM evidence"):
         path = _store_path(s, e["storage_key"])
         if not os.path.exists(path):
