@@ -271,6 +271,14 @@ def create_app(settings: Settings | None = None) -> Starlette:
         return out("user_create", res, 202 if res["status"] == "pending_approval" else 201)
 
     @authed
+    async def users_disable(req, db, p):
+        return out("user_disable", admin.disable_user(db, p, path_id(req, "user_id")))
+
+    @authed
+    async def devices_revoke(req, db, p):
+        return out("device_revoke", admin.revoke_device(db, p, path_id(req, "device_id")))
+
+    @authed
     async def devices_create(req, db, p):
         return out("device_create", admin.register_device(db, p, await body_json(req)), 201)
 
@@ -361,7 +369,9 @@ def create_app(settings: Settings | None = None) -> Starlette:
         Route("/api/v1/approvals/{approval_id}/reject", appr_reject, methods=["POST"]),
         Route("/api/v1/approvals/{approval_id}/grant", appr_grant, methods=["POST"]),
         Route("/api/v1/users", users_create, methods=["POST"]),
+        Route("/api/v1/users/{user_id}/disable", users_disable, methods=["POST"]),
         Route("/api/v1/devices", devices_create, methods=["POST"]),
+        Route("/api/v1/devices/{device_id}/revoke", devices_revoke, methods=["POST"]),
         Route("/api/v1/api-tokens", tokens_create, methods=["POST"]),
         Route("/api/v1/api-tokens/{token_id}/revoke", tokens_revoke, methods=["POST"]),
         Route("/api/v1/audit", audit_list, methods=["GET"]),

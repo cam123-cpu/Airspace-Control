@@ -37,6 +37,7 @@ USER_AUTH = {
     ("GET", "/api/v1/evidence/{evidence_id}"), ("GET", "/api/v1/evidence/{evidence_id}/download"),
     ("POST", "/api/v1/approvals"), ("GET", "/api/v1/approvals"), ("POST", "/api/v1/approvals/{approval_id}/approve"),
     ("POST", "/api/v1/approvals/{approval_id}/reject"), ("POST", "/api/v1/approvals/{approval_id}/grant"), ("POST", "/api/v1/users"), ("POST", "/api/v1/devices"),
+    ("POST", "/api/v1/users/{user_id}/disable"), ("POST", "/api/v1/devices/{device_id}/revoke"),
     ("POST", "/api/v1/api-tokens"), ("POST", "/api/v1/api-tokens/{token_id}/revoke"), ("GET", "/api/v1/audit"),
     ("GET", "/api/v1/audit/verify"),
 }

@@ -56,6 +56,8 @@ SPECS: dict[str, dict] = {
     "user_create": {"id": None, "role": None, "mfa_required": None, "status": None, "approval_id": None, "enrollment_code": None,
                     "enrollment_expires_at": None},
     "device_create": {"id": None, "site_id": None},
+    "user_disable": {"id": None, "active": None},
+    "device_revoke": {"id": None, "revoked": None},
     "token_create": {"id": None, "token": None, "expires_at": None},
     "token_revoke": {"id": None, "revoked": None},
     "audit_list": {"items": [{"seq": None, "ts": None, "actor": None, "action": None, "target": None, "detail": ANY, "hash": None}]},

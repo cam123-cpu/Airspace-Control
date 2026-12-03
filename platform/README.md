@@ -58,6 +58,7 @@ uvicorn airspace.asgi:app --port 8080 --no-server-header --no-proxy-headers --no
 | POST/GET | `/api/v1/approvals` (GET `?limit=&cursor=`) · POST `/{id}/approve` · `/{id}/reject` | supervisor+ (approver independent of requester, see below) |
 | POST | `/api/v1/approvals/{id}/grant` | the requester of an approved evidence export: collects the one-time grant, once |
 | POST | `/api/v1/users` · `/api/v1/devices` · `/api/v1/api-tokens` · `/api/v1/api-tokens/{id}/revoke` | tenant_admin |
+| POST | `/api/v1/users/{id}/disable` (revokes refresh tokens; not yourself, not the last tenant_admin) · `/api/v1/devices/{id}/revoke` | tenant_admin |
 | GET | `/api/v1/audit?after=` · `/api/v1/audit/verify` | tenant_admin, platform_auditor (`?tenant_id=`) |
 | POST | `/ingest/v1/telemetry` · `/ingest/v1/evidence?alert_id=` | edge devices (Ed25519-signed headers) |
 

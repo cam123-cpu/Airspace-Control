@@ -81,6 +81,40 @@ def register_device(db: DB, p: Principal, body: dict, now: int | None = None) ->
     return {"id": did, "site_id": d.site_id}
 
 
+def disable_user(db: DB, p: Principal, user_id: str, now: int | None = None) -> dict:
+    """Audit M2: switch an account off. Its refresh tokens are revoked here; its access tokens die on their next
+    request, because every request re-reads users.active. Not yourself, and never the tenant's last tenant_admin."""
+    require(p, "users.manage")
+    if user_id == p.id:
+        raise Conflict("you cannot disable your own account")
+    now = int(now or time.time())
+    with db.tx():
+        u = db.one("SELECT id, role, active FROM users WHERE tenant_id = ? AND id = ?", (p.tenant_id, user_id))
+        if not u:
+            raise NotFound()
+        if u["role"] == "tenant_admin" and u["active"]:
+            others = db.one("SELECT COUNT(*) AS n FROM users WHERE tenant_id = ? AND role = 'tenant_admin' AND active = 1 AND id <> ?",
+                            (p.tenant_id, user_id))["n"]
+            if others == 0:
+                raise Conflict("the last tenant_admin cannot be disabled")
+        db.x("UPDATE users SET active = 0 WHERE tenant_id = ? AND id = ?", (p.tenant_id, user_id))
+        revoked = db.x("UPDATE refresh_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL "
+                       "AND user_id IN (SELECT id FROM users WHERE tenant_id = ?)", (now, user_id, p.tenant_id))
+        audit.append(db, p.tenant_id, p.actor, "user.disabled", user_id, {"role": u["role"], "refresh_tokens_revoked": revoked}, now)
+    return {"id": user_id, "active": False}
+
+
+def revoke_device(db: DB, p: Principal, device_id: str, now: int | None = None) -> dict:
+    """Audit M2: a lost or compromised edge box stops being able to sign ingest requests immediately."""
+    require(p, "devices.manage")
+    now = int(now or time.time())
+    with db.tx():
+        if db.x("UPDATE devices SET active = 0 WHERE tenant_id = ? AND id = ? AND active = 1", (p.tenant_id, device_id)) == 0:
+            raise NotFound()
+        audit.append(db, p.tenant_id, p.actor, "device.revoked", device_id, {}, now)
+    return {"id": device_id, "revoked": True}
+
+
 def create_api_token(db: DB, p: Principal, body: dict, now: int | None = None) -> dict:
     require(p, "api_tokens.manage")
     t = ApiTokenIn.model_validate(body)
