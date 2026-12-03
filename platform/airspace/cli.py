@@ -6,6 +6,7 @@
   python -m airspace.cli create-site --tenant tn_... --name "Site A" --sensors radar,rf,acoustic,camera_ir
   python -m airspace.cli create-user --tenant tn_... --email sup@example.gov --role supervisor   # out-of-band approver
   python -m airspace.cli create-auditor --email auditor@example.gov
+  python -m airspace.cli set-quota --tenant tn_... --tracks-per-min 60000   # per-tenant quotas (see quotas.py)
   python -m airspace.cli purge                         # retention job (cron / k8s CronJob, daily)
   python -m airspace.cli gen-data-key                  # new AES-256 data key for AIRSPACE_DATA_KEYS
   python -m airspace.cli rewrap-data                   # re-encrypt everything under the newest data key
@@ -42,6 +43,11 @@ def main(argv: list[str] | None = None) -> int:
     cu.add_argument("--role", required=True, choices=["viewer", "operator", "supervisor", "tenant_admin"])
     ca = sub.add_parser("create-auditor")
     ca.add_argument("--email", required=True)
+    sq = sub.add_parser("set-quota")
+    sq.add_argument("--tenant", required=True)
+    for f in ("max-devices-per-site", "evidence-bytes-per-day", "ingest-burst", "tracks-per-min"):
+        sq.add_argument("--" + f, type=int)
+    sq.add_argument("--ingest-per-s", type=float)
     sub.add_parser("purge")
     sub.add_parser("gen-data-key")
     sub.add_parser("rewrap-data")
@@ -73,6 +79,10 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "create-auditor":
             pw = getpass.getpass("Auditor password (12+ chars): ")
             print(json.dumps(admin.create_platform_auditor(s, db, a.email, pw), indent=2))
+        elif a.cmd == "set-quota":
+            from . import quotas
+            vals = {f: getattr(a, f) for f in quotas.FIELDS if getattr(a, f) is not None}
+            print(json.dumps(quotas.set_quota(db, a.tenant, vals), indent=2))
         elif a.cmd == "purge":
             print(json.dumps(retention.purge(s, db)))
         elif a.cmd == "rewrap-data":

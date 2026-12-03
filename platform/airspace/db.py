@@ -244,6 +244,29 @@ CREATE INDEX ix_approvals_scope ON approvals(tenant_id, status, requested_at);
 ALTER TABLE export_grants ADD COLUMN approval_id TEXT;
 ALTER TABLE export_grants ADD COLUMN sealed TEXT;
 """),
+    (5, """
+-- per-tenant quotas (audit M3); a NULL column means "use the platform default" (airspace/quotas.py)
+CREATE TABLE tenant_quotas (
+  tenant_id TEXT PRIMARY KEY REFERENCES tenants(id),
+  max_devices_per_site INTEGER CHECK (max_devices_per_site BETWEEN 1 AND 10000),
+  evidence_bytes_per_day INTEGER CHECK (evidence_bytes_per_day >= 0),
+  ingest_per_s REAL CHECK (ingest_per_s > 0),
+  ingest_burst INTEGER CHECK (ingest_burst >= 1),
+  tracks_per_min INTEGER CHECK (tracks_per_min >= 1),
+  updated_at INTEGER NOT NULL
+);
+-- incremental audit verification: the last record verified for each chain
+CREATE TABLE audit_checkpoints (
+  tenant_id TEXT PRIMARY KEY,               -- a tenant id or '_platform'
+  seq INTEGER NOT NULL,
+  hash TEXT NOT NULL,
+  records INTEGER NOT NULL,
+  verified_at INTEGER NOT NULL
+);
+CREATE INDEX ix_evidence_tenant_created ON evidence(tenant_id, created_at);
+CREATE INDEX ix_evidence_alert ON evidence(tenant_id, alert_id, created_at, id);
+CREATE INDEX ix_tracks_created ON tracks(tenant_id, created_at);
+"""),
 ]
 
 

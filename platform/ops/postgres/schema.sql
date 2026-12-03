@@ -250,6 +250,27 @@ CREATE TABLE audit_log (
 );
 CREATE INDEX ix_audit_tenant ON audit_log(tenant_id, seq);
 
+CREATE TABLE tenant_quotas (             -- per-tenant quotas; NULL = platform default (airspace/quotas.py)
+  tenant_id TEXT PRIMARY KEY REFERENCES tenants(id),
+  max_devices_per_site INTEGER CHECK (max_devices_per_site BETWEEN 1 AND 10000),
+  evidence_bytes_per_day BIGINT CHECK (evidence_bytes_per_day >= 0),
+  ingest_per_s DOUBLE PRECISION CHECK (ingest_per_s > 0),
+  ingest_burst INTEGER CHECK (ingest_burst >= 1),
+  tracks_per_min INTEGER CHECK (tracks_per_min >= 1),
+  updated_at BIGINT NOT NULL
+);
+
+CREATE TABLE audit_checkpoints (         -- incremental audit verification: last verified record per chain
+  tenant_id TEXT PRIMARY KEY,            -- a tenant id or '_platform'
+  seq BIGINT NOT NULL,
+  hash TEXT NOT NULL,
+  records BIGINT NOT NULL,
+  verified_at BIGINT NOT NULL
+);
+CREATE INDEX ix_evidence_tenant_created ON evidence(tenant_id, created_at);
+CREATE INDEX ix_evidence_alert ON evidence(tenant_id, alert_id, created_at, id);
+CREATE INDEX ix_tracks_created ON tracks(tenant_id, created_at);
+
 CREATE TABLE pow_used (                  -- single-use proof-of-work challenges (hashes only; not tenant data)
   token_hash TEXT PRIMARY KEY,
   expires_at BIGINT NOT NULL
@@ -275,7 +296,7 @@ DO $$
 DECLARE t text;
 BEGIN
   FOREACH t IN ARRAY ARRAY['sites','devices','sensors','idempotency','tracks','alerts','evidence','approvals',
-                           'export_grants','api_tokens','confirmations','audit_log']
+                           'export_grants','api_tokens','confirmations','audit_log','tenant_quotas','audit_checkpoints']
   LOOP
     EXECUTE format('ALTER TABLE airspace.%I ENABLE ROW LEVEL SECURITY', t);
     EXECUTE format('ALTER TABLE airspace.%I FORCE ROW LEVEL SECURITY', t);
@@ -313,7 +334,9 @@ CREATE POLICY tenant_isolation ON nonces
 -- Grants: least privilege. The app role can't alter schema, can't touch the audit log except to append.
 -- ---------------------------------------------------------------------------------------------------------------
 GRANT SELECT, INSERT, UPDATE, DELETE ON tenants, users, refresh_tokens, sites, devices, sensors, nonces, idempotency,
-  tracks, alerts, evidence, approvals, export_grants, api_tokens, confirmations, pow_used, rate_buckets TO airspace_app;
+  tracks, alerts, evidence, approvals, export_grants, api_tokens, confirmations, pow_used, rate_buckets,
+  audit_checkpoints TO airspace_app;
+GRANT SELECT ON tenant_quotas TO airspace_app;          -- quotas are set by the CLI (maintenance role) only
 GRANT SELECT, INSERT ON audit_log TO airspace_app;
 GRANT SELECT ON ALL TABLES IN SCHEMA airspace TO airspace_definer;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA airspace TO airspace_maintenance;

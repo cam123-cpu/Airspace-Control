@@ -79,16 +79,32 @@ def list_alerts(db: DB, p: Principal, status: str | None = None, site_id: str | 
     return {"items": rows, "next_cursor": nxt}
 
 
-def get_alert(db: DB, p: Principal, alert_id: str) -> dict:
+def get_alert(db: DB, p: Principal, alert_id: str, evidence_limit: Any = MAX_PAGE, evidence_cursor: Any = None) -> dict:
     require(p, "alerts.read")
+    lim = _limit(evidence_limit)
+    after_ts, after_id = _evidence_cursor(evidence_cursor)
     r = db.one(
         "SELECT id, site_id, ext_track_id, severity, title, remote_id_text, status, created_at, ack_by, ack_at, resolved_by, resolved_at, resolution_note, legal_hold "
         "FROM alerts WHERE tenant_id = ? AND id = ?", (p.tenant_id, alert_id))
     if not r:
         raise NotFound()
     _open(r, p.tenant_id)
-    r["evidence"] = db.q("SELECT id, sha256, size, content_type, created_at FROM evidence WHERE tenant_id = ? AND alert_id = ? ORDER BY created_at", (p.tenant_id, alert_id))
+    # audit M3: bounded page with a keyset cursor (an alert can collect evidence from a device without limit)
+    r["evidence"] = db.q("SELECT id, sha256, size, content_type, created_at FROM evidence WHERE tenant_id = ? AND alert_id = ? "
+                         "AND (created_at > ? OR (created_at = ? AND id > ?)) ORDER BY created_at, id LIMIT ?",
+                         (p.tenant_id, alert_id, after_ts, after_ts, after_id, lim))
+    last = r["evidence"][-1] if len(r["evidence"]) == lim else None
+    r["evidence_next_cursor"] = f"{last['created_at']}.{last['id']}" if last else None
     return r
+
+
+def _evidence_cursor(c: Any) -> tuple[int, str]:
+    if c in (None, ""):
+        return -1, ""
+    ts, _, eid = str(c).partition(".")
+    if not (ts.isascii() and ts.isdigit() and len(ts) <= 18 and 6 <= len(eid) <= 64 and eid.isascii() and eid.isalnum()):
+        raise Invalid("bad cursor")
+    return int(ts), eid
 
 
 def acknowledge(db: DB, p: Principal, alert_id: str, now: int | None = None, via: str = "api") -> dict:

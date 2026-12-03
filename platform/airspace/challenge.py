@@ -43,10 +43,15 @@ class FailureTracker:
         with self._lock:
             lst = [t for t in self._f.get(key, []) if now - t < WINDOW_S]
             lst.append(now)
+            if key not in self._f and len(self._f) >= self._max:
+                # bounded memory: drop keys whose failures have all aged out; failing that, the 10% whose latest
+                # failure is oldest. Never insertion order, which let a flood of new keys reset an active target.
+                stale = [k for k, v in self._f.items() if not v or now - v[-1] >= WINDOW_S]
+                if len(stale) < max(1, len(self._f) // 10):
+                    stale = sorted(self._f, key=lambda k: self._f[k][-1] if self._f[k] else 0.0)[: max(1, len(self._f) // 10)]
+                for k in stale:
+                    del self._f[k]
             self._f[key] = lst[-50:]
-            if len(self._f) > self._max:
-                for k in list(self._f)[: len(self._f) // 10]:
-                    self._f.pop(k, None)
 
     def count(self, key: str, now: float | None = None) -> int:
         now = time.time() if now is None else now

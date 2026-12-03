@@ -151,6 +151,8 @@ def create_app(settings: Settings | None = None) -> Starlette:
 
     @public
     def auth_challenge(req, db):
+        if not check("challenge_ip", client_ip(req)):
+            raise TooMany()
         return out("challenge", challenge.issue_pow(s, client_ip(req)))
 
     @public
@@ -212,7 +214,9 @@ def create_app(settings: Settings | None = None) -> Starlette:
 
     @authed
     def alert_get(req, db, p):
-        return out("alert_get", alerts.get_alert(db, p, path_id(req, "alert_id")))
+        qp = req.query_params
+        return out("alert_get", alerts.get_alert(db, p, path_id(req, "alert_id"), qp.get("evidence_limit", alerts.MAX_PAGE),
+                                                 qp.get("evidence_cursor")))
 
     @authed
     def tracks(req, db, p):
@@ -318,7 +322,8 @@ def create_app(settings: Settings | None = None) -> Starlette:
     @authed
     def audit_verify(req, db, p):
         require(p, "audit.verify")
-        return out("audit_verify", audit.verify(db, _audit_tenant(req, p)))
+        full = req.query_params.get("full", "") in ("1", "true")
+        return out("audit_verify", audit.verify(db, _audit_tenant(req, p), full=full))
 
     def _audit_tenant(req: Request, p: Principal) -> str:
         if p.role == "platform_auditor":   # cross-tenant by design, read-only

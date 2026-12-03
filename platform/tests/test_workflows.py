@@ -142,7 +142,8 @@ def test_audit_chain_verifies_and_detects_tampering(env, new_alert):
     # simulate an attacker with raw DB access who drops the triggers and edits a record
     db.conn.execute("DROP TRIGGER audit_no_update")
     db.x("UPDATE audit_log SET actor = 'someone-else' WHERE seq = (SELECT MIN(seq) FROM audit_log WHERE tenant_id = ?)", (env.A.id,))
-    res = audit.verify(db, env.A.id)
+    # the HTTP call above stored a checkpoint; records older than it are re-checked by a full verification
+    res = audit.verify(db, env.A.id, full=True)
     db.conn.execute("CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit_log BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END")
     db.close()
     assert res["ok"] is False

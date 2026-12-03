@@ -75,6 +75,13 @@ Telemetry from a sensor disabled through the two-person rule is dropped and coun
 confidence (its own `confidence`, else the highest confidence of its track in the same payload) is below the site's
 `alert_threshold` is stored as `suspect` and counted in `below_threshold`; `spoof` alerts are never downgraded.
 
+Per-tenant limits (audit M3), set per tenant with `python -m airspace.cli set-quota` (defaults in `airspace/quotas.py`):
+ingest requests 50/s (burst 200) across all the tenant's devices, 30,000 tracks/min, 16 active devices per site and
+2 GiB of evidence per rolling 24 h. Exceeding a rate answers 429 with `Retry-After`; a full device slot answers 409.
+`GET /api/v1/audit/verify` is incremental from a stored checkpoint (at most 100,000 records per call, `complete`
+says whether it reached the head); `?full=1` re-verifies from genesis. `GET /api/v1/alerts/{id}` pages its evidence
+list (`evidence_limit`, `evidence_cursor`, `evidence_next_cursor`).
+
 Device signature: `Ed25519(METHOD\nPATH?QUERY\nTIMESTAMP\nNONCE\nsha256_hex(body))` (the full request target is signed) in `X-Signature`, with `X-Device-Id`, `X-Timestamp` (±60 s) and `X-Nonce` (single use); see `ingest.py`.
 
 ## Browser sessions

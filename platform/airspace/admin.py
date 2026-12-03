@@ -6,7 +6,7 @@ import secrets
 import time
 import uuid
 
-from . import approvals, audit
+from . import approvals, audit, quotas
 from .auth import ENROLL_TTL_S, Principal, hash_password, new_enrollment_code, new_totp_secret, sha256_hex
 from .config import Settings
 from .crypto import aad
@@ -76,6 +76,10 @@ def register_device(db: DB, p: Principal, body: dict, now: int | None = None) ->
     with db.tx():
         if not db.one("SELECT id FROM sites WHERE tenant_id = ? AND id = ?", (p.tenant_id, d.site_id)):
             raise NotFound()
+        # audit M3: a tenant can't multiply its ingest capacity by registering unlimited devices
+        n = db.one("SELECT COUNT(*) AS n FROM devices WHERE tenant_id = ? AND site_id = ? AND active = 1", (p.tenant_id, d.site_id))["n"]
+        if n >= int(quotas.for_tenant(db, p.tenant_id)["max_devices_per_site"]):
+            raise Conflict("device limit for this site reached")
         db.x("INSERT INTO devices (id, tenant_id, site_id, public_key, created_at) VALUES (?, ?, ?, ?, ?)", (did, p.tenant_id, d.site_id, d.public_key, now))
         audit.append(db, p.tenant_id, p.actor, "device.registered", did, {"site": d.site_id}, now)
     return {"id": did, "site_id": d.site_id}

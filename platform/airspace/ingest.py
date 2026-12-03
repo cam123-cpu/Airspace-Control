@@ -18,12 +18,12 @@ import uuid
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from . import audit, crypto
+from . import audit, crypto, quotas
 from .auth import Principal
 from .config import Settings
 from .db import DB
 from .errors import Invalid, TooMany, Unauthorized
-from .ratelimit import check
+from .ratelimit import check, check_rate
 from .schemas import TelemetryIn
 
 _NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{22,64}$")
@@ -57,6 +57,10 @@ def verify_device(s: Settings, db: DB, method: str, path: str, headers: dict[str
         raise Unauthorized()
     if not check("ingest_device", dev_id):
         raise TooMany()
+    # audit M3: one bucket per tenant across all its devices, so registering more devices doesn't multiply the rate
+    q = quotas.for_tenant(db, dev["tenant_id"])
+    if not check_rate("ingest_tenant", dev["tenant_id"], float(q["ingest_per_s"]), float(q["ingest_burst"])):
+        raise TooMany("tenant ingest rate exceeded")
     # replay protection: the (device, nonce) pair may be used once; entries expire after the clock window
     db.x("DELETE FROM nonces WHERE expires_at < ?", (now,))
     try:
@@ -75,6 +79,11 @@ def ingest_telemetry(db: DB, dev: Principal, site_id: str, body: dict, idem_key:
         prior = db.one("SELECT response FROM idempotency WHERE tenant_id = ? AND device_id = ? AND key = ?", (dev.tenant_id, dev.id, idem_key))
         if prior:
             return json.loads(prior["response"])
+    if payload.tracks:
+        # audit M3: tracks per minute per tenant; burst is a tenth of a minute's allowance (never below one full batch)
+        per_min = float(quotas.for_tenant(db, dev.tenant_id)["tracks_per_min"])
+        if not check_rate("tracks_tenant", dev.tenant_id, per_min / 60.0, max(500.0, per_min / 10.0), cost=len(payload.tracks)):
+            raise TooMany("tenant track quota exceeded")
     created_alerts: list[str] = []
     dropped = {"sensors": 0, "tracks": 0, "alerts": 0}
     downgraded = 0
