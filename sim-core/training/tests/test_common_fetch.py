@@ -163,3 +163,32 @@ def test_cli_list(capsys):
     assert fetch.main(["--list"]) == 0
     out = capsys.readouterr().out
     assert "aot" in out and "commercial_ok=yes" in out
+
+
+def test_s3_allowlist_is_figshare_bucket_only():
+    """Audit L6: "amazonaws.com" as a suffix admitted any bucket."""
+    fetch.check_url("https://s3-eu-west-1.amazonaws.com/pfigshare-u-files/123/file.zip?X-Amz-Signature=x")
+    fetch.check_url("https://pfigshare-u-files.s3.amazonaws.com/123/file.zip")
+    for bad in ("https://attacker-bucket.s3.amazonaws.com/x", "https://s3-eu-west-1.amazonaws.com/attacker/x",
+                "https://s3.amazonaws.com/pfigshare-u-files/x", "https://evil.amazonaws.com/x"):
+        with pytest.raises(fetch.FetchError):
+            fetch.check_url(bad)
+
+
+def test_api_key_never_appears_in_fetch_errors(monkeypatch):
+    import requests
+
+    class _Bad:
+        status_code = 400
+        url = "https://pixabay.com/api/videos/?key=SECRET-KEY-123&q=x"
+
+        def raise_for_status(self):
+            raise requests.HTTPError(f"400 Client Error: Bad Request for url: {self.url}", response=self)
+
+    class _S:
+        def get(self, url, **kw):
+            return _Bad()
+    monkeypatch.setattr(fetch, "_throttle", lambda *a, **k: None)
+    with pytest.raises(fetch.FetchError) as ei:
+        fetch.get_json("https://pixabay.com/api/videos/", {"key": "SECRET-KEY-123"}, session=_S())
+    assert "SECRET-KEY-123" not in str(ei.value) and ei.value.__cause__ is None and ei.value.__suppress_context__
