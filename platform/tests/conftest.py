@@ -88,6 +88,18 @@ def totp_secret_of(s: Settings, db: DB, user_id: str) -> str:
     return s.keyring().decrypt_field(u["totp_secret"], aad("users.totp_secret", u["tenant_id"], user_id))
 
 
+def enroll_direct(s: Settings, db: DB, user_id: str) -> str:
+    """Stand-in for the user's own first-login enrolment (tested end to end in test_two_person.py): give the account
+    a TOTP seed and mark it enrolled. Returns the seed."""
+    from airspace.auth import new_totp_secret
+    from airspace.crypto import aad
+    u = db.one("SELECT tenant_id FROM users WHERE id = ?", (user_id,))
+    secret = new_totp_secret()
+    db.x("UPDATE users SET totp_secret = ?, totp_enrolled_at = created_at, enroll_code_hash = NULL WHERE id = ?",
+         (s.keyring().encrypt_field(secret, aad("users.totp_secret", u["tenant_id"], user_id)), user_id))
+    return secret
+
+
 def _free_port() -> int:
     with socket.socket() as sk:
         sk.bind(("127.0.0.1", 0))
@@ -103,14 +115,15 @@ def _make_tenant(s: Settings, db: DB, name: str, prefix: str) -> Tenant:
     t.users["tenant_admin"] = {"id": boot["admin_user_id"], "email": f"admin@{prefix}.example", "totp": secret}
     from airspace.auth import Principal
     adm = Principal("user", boot["admin_user_id"], tid, "tenant_admin")
-    for role in ("viewer", "operator", "supervisor"):
-        for n in ("", "2"):
-            if n and role != "supervisor":
-                continue
-            email = f"{role}{n}@{prefix}.example"
-            r = admin.create_user(s, db, adm, {"email": email, "role": role, "password": PW})
-            sec = totp_secret_of(s, db, r["id"])
-            t.users[role + n] = {"id": r["id"], "email": email, "totp": sec}
+    for role in ("viewer", "operator"):
+        email = f"{role}@{prefix}.example"
+        r = admin.create_user(s, db, adm, {"email": email, "role": role, "password": PW})
+        t.users[role] = {"id": r["id"], "email": email, "totp": enroll_direct(s, db, r["id"])}
+    # approvers are provisioned out of band (CLI), so they are independent of the tenant admin (two-person rule)
+    for n in ("", "2"):
+        email = f"supervisor{n}@{prefix}.example"
+        r = admin.provision_user(s, db, tid, email, PW, "supervisor")
+        t.users["supervisor" + n] = {"id": r["user_id"], "email": email, "totp": r["totp_secret"]}
     key = Ed25519PrivateKey.generate()
     pub = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
     d = admin.register_device(db, adm, {"site_id": t.site, "public_key": b64u(pub)})

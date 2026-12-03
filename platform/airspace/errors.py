@@ -35,6 +35,10 @@ class ChallengeRequired(AppError):
     status, code = 428, "challenge_required"    # body carries a fresh challenge to solve
 
 
+class EnrollmentRequired(AppError):
+    status, code = 403, "mfa_enrollment_required"   # only after a correct password: enrol via /api/v1/auth/enroll
+
+
 class HttpsRequired(AppError):
     status, code = 400, "https_required"
 

@@ -19,19 +19,20 @@ ANY = object()
 FORBIDDEN = frozenset({
     "pw_hash", "password", "password_hash", "salt", "totp_secret", "totp_last_step", "token_hash", "id_hash",
     "code_hash", "refresh_token_hash", "family_id", "storage_key", "public_key", "private_key", "pepper",
-    "failed_count", "locked_until", "tenant_secret", "data_key", "jwt_key", "seq_internal",
+    "failed_count", "locked_until", "tenant_secret", "data_key", "jwt_key", "seq_internal", "enroll_code_hash", "sealed",
 })
 
 _ALERT = {"id": None, "site_id": None, "ext_track_id": None, "severity": None, "title": None, "remote_id_text": None,
           "status": None, "created_at": None, "ack_by": None, "ack_at": None, "resolved_by": None, "resolved_at": None,
           "resolution_note": None, "legal_hold": None}
 _TOKENS = {"access_token": None, "token_type": None, "expires_in": None, "refresh_token": None, "csrf_token": None}
-_APPROVAL_RESULT = {"id": None, "status": None, "expires_at": None, "grant_for_requester": None}
+_APPROVAL_RESULT = {"id": None, "status": None, "expires_at": None, "enrollment_code": None, "enrollment_expires_at": None}
 
 SPECS: dict[str, dict] = {
     "healthz": {"ok": None},
     "challenge": {"kind": None, "algorithm": None, "token": None, "difficulty": None, "expires_at": None},
     "login": _TOKENS,
+    "enroll": {"totp_provisioning_uri": None},
     "refresh": _TOKENS,
     "logout": {"ok": None},
     "me": {"id": None, "tenant_id": None, "role": None},
@@ -49,9 +50,11 @@ SPECS: dict[str, dict] = {
                       "server_sig": None, "created_at": None, "legal_hold": None, "signature_valid": None},
     "approval_create": _APPROVAL_RESULT,
     "approval_list": {"items": [{"id": None, "action": None, "params": ANY, "requested_by": None, "requested_at": None,
-                                 "expires_at": None, "status": None}]},
+                                 "expires_at": None, "status": None}], "next_cursor": None},
     "approval_decide": _APPROVAL_RESULT,
-    "user_create": {"id": None, "role": None, "mfa_required": None, "totp_provisioning_uri": None},
+    "export_grant": {"grant": None, "evidence_id": None, "expires_at": None},
+    "user_create": {"id": None, "role": None, "mfa_required": None, "status": None, "approval_id": None, "enrollment_code": None,
+                    "enrollment_expires_at": None},
     "device_create": {"id": None, "site_id": None},
     "token_create": {"id": None, "token": None, "expires_at": None},
     "token_revoke": {"id": None, "revoked": None},

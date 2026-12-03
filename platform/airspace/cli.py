@@ -4,6 +4,7 @@
   python -m airspace.cli gen-pepper
   python -m airspace.cli bootstrap --tenant "Georgia DOC" --email admin@example.gov
   python -m airspace.cli create-site --tenant tn_... --name "Site A" --sensors radar,rf,acoustic,camera_ir
+  python -m airspace.cli create-user --tenant tn_... --email sup@example.gov --role supervisor   # out-of-band approver
   python -m airspace.cli create-auditor --email auditor@example.gov
   python -m airspace.cli purge                         # retention job (cron / k8s CronJob, daily)
   python -m airspace.cli gen-data-key                  # new AES-256 data key for AIRSPACE_DATA_KEYS
@@ -35,6 +36,10 @@ def main(argv: list[str] | None = None) -> int:
     cs.add_argument("--tenant", required=True)
     cs.add_argument("--name", required=True)
     cs.add_argument("--sensors", default="radar,rf,acoustic,camera_vis,camera_ir,remote_id")
+    cu = sub.add_parser("create-user")
+    cu.add_argument("--tenant", required=True)
+    cu.add_argument("--email", required=True)
+    cu.add_argument("--role", required=True, choices=["viewer", "operator", "supervisor", "tenant_admin"])
     ca = sub.add_parser("create-auditor")
     ca.add_argument("--email", required=True)
     sub.add_parser("purge")
@@ -62,6 +67,9 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "create-site":
             kinds = [k.strip() for k in a.sensors.split(",") if k.strip()]
             print(json.dumps(admin.create_site(db, a.tenant, a.name, kinds), indent=2))
+        elif a.cmd == "create-user":
+            pw = getpass.getpass("Initial password (12+ chars): ")
+            print(json.dumps(admin.provision_user(s, db, a.tenant, a.email, pw, a.role), indent=2))
         elif a.cmd == "create-auditor":
             pw = getpass.getpass("Auditor password (12+ chars): ")
             print(json.dumps(admin.create_platform_auditor(s, db, a.email, pw), indent=2))
@@ -95,6 +103,10 @@ def rewrap(s, db: DB) -> dict:
             if vals != [r["remote_id_text"], r["resolution_note"]]:
                 db.x("UPDATE alerts SET remote_id_text = ?, resolution_note = ? WHERE id = ?", (vals[0], vals[1], r["id"]))
                 n["alerts"] += 1
+        for g in db.q("SELECT id_hash, tenant_id, approval_id, sealed FROM export_grants WHERE sealed IS NOT NULL"):
+            ad = crypto.aad("export_grants.sealed", g["tenant_id"], g["approval_id"])
+            if ring.field_kid(g["sealed"]) != ring.current:
+                db.x("UPDATE export_grants SET sealed = ? WHERE id_hash = ?", (ring.encrypt_field(ring.decrypt_field(g["sealed"], ad), ad), g["id_hash"]))
     for e in db.q("SELECT id, tenant_id, storage_key FROM evidence"):
         path = _store_path(s, e["storage_key"])
         if not os.path.exists(path):

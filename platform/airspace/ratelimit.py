@@ -53,6 +53,7 @@ LIMITS = {
     "api_user": (10.0, 60),
     "ingest_device": (20.0, 100),
     "mcp_token": (2.0, 20),
+    "user_create_tenant": (0.1, 30),   # account creation per tenant (also slows cross-tenant email probing, audit L2)
 }
 
 

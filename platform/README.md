@@ -45,6 +45,7 @@ uvicorn airspace.asgi:app --port 8080 --no-server-header --no-proxy-headers --no
 |---|---|---|
 | POST | `/api/v1/auth/challenge` | anyone: a proof-of-work challenge, needed after repeated failed logins |
 | POST | `/api/v1/auth/login` `{email, password, totp, challenge?}` | anyone (rate-limited; 428 + challenge after 3 failures) |
+| POST | `/api/v1/auth/enroll` `{email, password, enrollment_code, challenge?}` | a new user, once: returns their own TOTP provisioning URI (login answers 403 `mfa_enrollment_required` until then) |
 | POST | `/api/v1/auth/refresh` · `/api/v1/auth/logout` | holder of a refresh token |
 | GET | `/api/v1/me` | any user |
 | GET | `/api/v1/sites` · `/api/v1/sites/{id}/sensors` | viewer+ |
@@ -54,10 +55,19 @@ uvicorn airspace.asgi:app --port 8080 --no-server-header --no-proxy-headers --no
 | POST | `/api/v1/alerts/{id}/legal-hold {hold}` | tenant_admin |
 | GET | `/api/v1/tracks?site_id=&since=&limit=` | viewer+ |
 | GET | `/api/v1/evidence/{id}` · `/download` (header `X-Export-Grant`) | operator+ (download needs an approved export) |
-| POST/GET | `/api/v1/approvals` · POST `/{id}/approve` · `/{id}/reject` | supervisor+ (approver ≠ requester) |
+| POST/GET | `/api/v1/approvals` (GET `?limit=&cursor=`) · POST `/{id}/approve` · `/{id}/reject` | supervisor+ (approver independent of requester, see below) |
+| POST | `/api/v1/approvals/{id}/grant` | the requester of an approved evidence export: collects the one-time grant, once |
 | POST | `/api/v1/users` · `/api/v1/devices` · `/api/v1/api-tokens` · `/api/v1/api-tokens/{id}/revoke` | tenant_admin |
 | GET | `/api/v1/audit?after=` · `/api/v1/audit/verify` | tenant_admin, platform_auditor (`?tenant_id=`) |
 | POST | `/ingest/v1/telemetry` · `/ingest/v1/evidence?alert_id=` | edge devices (Ed25519-signed headers) |
+
+Two-person rule: the approver must differ from the requester, must not have been created by the requester, and must
+not have been created after the request. Creating a `supervisor` or `tenant_admin` is itself a two-person action:
+`POST /api/v1/users` answers 202 with an `approval_id`, the account stays inactive until an independent approver
+approves, and the approver (not the creating admin) receives the new user's one-time `enrollment_code`. Viewer and
+operator accounts are created directly (201) and the creating admin receives their enrolment code. No API response
+contains a TOTP seed for another person; the user gets it from `/api/v1/auth/enroll`. A tenant's second independent
+approver is added out of band with `python -m airspace.cli create-user --tenant ... --role supervisor`.
 
 Device signature: `Ed25519(METHOD\nPATH?QUERY\nTIMESTAMP\nNONCE\nsha256_hex(body))` (the full request target is signed) in `X-Signature`, with `X-Device-Id`, `X-Timestamp` (±60 s) and `X-Nonce` (single use); see `ingest.py`.
 

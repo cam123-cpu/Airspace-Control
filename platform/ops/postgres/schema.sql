@@ -68,6 +68,10 @@ CREATE TABLE users (
   locked_until BIGINT NOT NULL DEFAULT 0,
   active BOOLEAN NOT NULL DEFAULT true,
   created_at BIGINT NOT NULL,
+  created_by TEXT,                       -- creating user id; NULL = CLI/bootstrap (out of band)
+  totp_enrolled_at BIGINT,               -- set by the user's first TOTP login
+  enroll_code_hash TEXT,                 -- one-time enrolment code (SHA-256)
+  enroll_expires_at BIGINT,
   CHECK (role = 'platform_auditor' OR tenant_id IS NOT NULL),
   UNIQUE (tenant_id, id)
 );
@@ -186,7 +190,7 @@ CREATE TABLE evidence (
 CREATE TABLE approvals (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL REFERENCES tenants(id),
-  action TEXT NOT NULL CHECK (action IN ('disable_sensor','enable_sensor','set_alert_threshold','set_retention','export_evidence')),
+  action TEXT NOT NULL CHECK (action IN ('disable_sensor','enable_sensor','set_alert_threshold','set_retention','export_evidence','create_user')),
   params TEXT NOT NULL,
   requested_by TEXT NOT NULL,
   requested_at BIGINT NOT NULL,
@@ -196,6 +200,7 @@ CREATE TABLE approvals (
   decided_at BIGINT,
   FOREIGN KEY (tenant_id, requested_by) REFERENCES users(tenant_id, id)
 );
+CREATE INDEX ix_approvals_scope ON approvals(tenant_id, status, requested_at);
 
 CREATE TABLE export_grants (
   id_hash TEXT PRIMARY KEY,
@@ -204,6 +209,8 @@ CREATE TABLE export_grants (
   user_id TEXT NOT NULL,
   expires_at BIGINT NOT NULL,
   used_at BIGINT,
+  approval_id TEXT,
+  sealed TEXT,                           -- AES-256-GCM ciphertext of the raw grant, held for the requester
   FOREIGN KEY (tenant_id, evidence_id) REFERENCES evidence(tenant_id, id) ON DELETE CASCADE
 );
 
@@ -324,9 +331,11 @@ SET ROLE airspace_definer;
 
 CREATE OR REPLACE FUNCTION airspace.auth_user_by_email(p_email text)
   RETURNS TABLE (id text, tenant_id text, pw_hash text, role text, totp_secret text, mfa_enabled boolean,
-                 totp_last_step bigint, failed_count integer, locked_until bigint, active boolean)
+                 totp_last_step bigint, failed_count integer, locked_until bigint, active boolean,
+                 totp_enrolled_at bigint, enroll_code_hash text, enroll_expires_at bigint)
   LANGUAGE sql STABLE SECURITY DEFINER SET search_path = airspace, pg_temp
-  AS $$ SELECT id, tenant_id, pw_hash, role, totp_secret, mfa_enabled, totp_last_step, failed_count, locked_until, active
+  AS $$ SELECT id, tenant_id, pw_hash, role, totp_secret, mfa_enabled, totp_last_step, failed_count, locked_until, active,
+               totp_enrolled_at, enroll_code_hash, enroll_expires_at
         FROM airspace.users WHERE email = lower(p_email) LIMIT 1 $$;
 
 CREATE OR REPLACE FUNCTION airspace.auth_user_by_id(p_id text)

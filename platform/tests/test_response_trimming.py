@@ -12,7 +12,7 @@ import pytest
 from airspace.outputs import FORBIDDEN, OutputViolation, trim
 
 SECRET_VALUE = re.compile(r"^(rt_|eg_|scrypt\$|enc:v1:|-----BEGIN)|LS0tLS1CRUdJTi")
-TOKEN_FIELDS = {"access_token", "refresh_token", "token", "csrf_token", "code", "grant_for_requester", "totp_provisioning_uri"}
+TOKEN_FIELDS = {"access_token", "refresh_token", "token", "csrf_token", "code", "grant", "enrollment_code", "totp_provisioning_uri"}
 
 
 def _scan(obj, path="$"):

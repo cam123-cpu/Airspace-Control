@@ -11,7 +11,7 @@ import pytest
 from airspace import admin, challenge
 from airspace.auth import Principal, totp_now
 from airspace.challenge import HostedCaptchaVerifier, issue_pow, solve_pow, verify_pow
-from conftest import PW, totp_secret_of
+from conftest import PW, enroll_direct
 
 
 @pytest.fixture
@@ -20,7 +20,7 @@ def user(env):
     adm = Principal("user", env.A.users["tenant_admin"]["id"], env.A.id, "tenant_admin")
     email = f"bot{time.time_ns()}@a.example"
     u = admin.create_user(env.s, db, adm, {"email": email, "role": "operator", "password": PW})
-    sec = totp_secret_of(env.s, db, u["id"])
+    sec = enroll_direct(env.s, db, u["id"])
     db.close()
     return {"email": email, "totp": sec}
 

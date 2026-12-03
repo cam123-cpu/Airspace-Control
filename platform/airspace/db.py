@@ -215,6 +215,35 @@ CREATE TABLE rate_buckets (                -- shared token buckets for auth limi
 );
 CREATE INDEX ix_rate_buckets_updated ON rate_buckets(updated_at);
 """),
+    (4, """
+-- two-person rule: who provisioned each account, and TOTP enrolment by the user (the seed never goes to an admin)
+ALTER TABLE users ADD COLUMN created_by TEXT;              -- creating user id; NULL = CLI/bootstrap (out of band)
+ALTER TABLE users ADD COLUMN totp_enrolled_at INTEGER;     -- set by the user's first TOTP login
+ALTER TABLE users ADD COLUMN enroll_code_hash TEXT;        -- one-time enrolment code (SHA-256), cleared on use
+ALTER TABLE users ADD COLUMN enroll_expires_at INTEGER;
+UPDATE users SET totp_enrolled_at = created_at WHERE totp_secret IS NOT NULL;
+CREATE TABLE approvals_v4 (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id),
+  action TEXT NOT NULL CHECK (action IN ('disable_sensor','enable_sensor','set_alert_threshold','set_retention','export_evidence','create_user')),
+  params TEXT NOT NULL,
+  requested_by TEXT NOT NULL,
+  requested_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','executed','rejected','expired')),
+  decided_by TEXT,
+  decided_at INTEGER,
+  FOREIGN KEY (tenant_id, requested_by) REFERENCES users(tenant_id, id)
+);
+INSERT INTO approvals_v4 (id, tenant_id, action, params, requested_by, requested_at, expires_at, status, decided_by, decided_at)
+  SELECT id, tenant_id, action, params, requested_by, requested_at, expires_at, status, decided_by, decided_at FROM approvals;
+DROP TABLE approvals;
+ALTER TABLE approvals_v4 RENAME TO approvals;
+CREATE INDEX ix_approvals_scope ON approvals(tenant_id, status, requested_at);
+-- export grants are held for the requester (sealed = encrypted raw grant, cleared once fetched)
+ALTER TABLE export_grants ADD COLUMN approval_id TEXT;
+ALTER TABLE export_grants ADD COLUMN sealed TEXT;
+"""),
 ]
 
 

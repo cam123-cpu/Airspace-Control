@@ -60,8 +60,8 @@ def fresh_user(env):
     adm = Principal("user", env.A.users["tenant_admin"]["id"], env.A.id, "tenant_admin")
     email = f"op{time.time_ns()}@a.example"
     r = admin.create_user(env.s, db, adm, {"email": email, "role": "operator", "password": PW})
-    from conftest import totp_secret_of
-    sec = totp_secret_of(env.s, db, r["id"])
+    from conftest import enroll_direct
+    sec = enroll_direct(env.s, db, r["id"])
     db.close()
     return {"id": r["id"], "email": email, "totp": sec}
 

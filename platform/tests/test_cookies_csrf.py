@@ -9,7 +9,7 @@ import requests
 
 from airspace import admin
 from airspace.auth import Principal, totp_now
-from conftest import ORIGIN, PW, totp_secret_of
+from conftest import ORIGIN, PW, enroll_direct
 
 RT, CSRF = "__Host-airspace_rt", "__Host-airspace_csrf"
 
@@ -33,7 +33,7 @@ def browser_session(env):
     adm = Principal("user", env.A.users["tenant_admin"]["id"], env.A.id, "tenant_admin")
     email = f"web{time.time_ns()}@a.example"
     u = admin.create_user(env.s, db, adm, {"email": email, "role": "operator", "password": PW})
-    sec = totp_secret_of(env.s, db, u["id"])
+    sec = enroll_direct(env.s, db, u["id"])
     db.close()
     r = env.post("/api/v1/auth/login", json={"email": email, "password": PW, "totp": totp_now(sec)},
                  headers={"X-Session-Mode": "cookie", "Origin": ORIGIN})

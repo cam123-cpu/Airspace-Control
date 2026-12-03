@@ -88,6 +88,14 @@ def verify_totp(secret_b32: str, code: str, last_step: int, t: float | None = No
     return matched
 
 
+ENROLL_TTL_S = 72 * 3600
+
+
+def new_enrollment_code() -> str:
+    """One-time code the new user presents (with their password) to enrol their own authenticator."""
+    return "en_" + secrets.token_urlsafe(24)
+
+
 def totp_uri(secret_b32: str, email: str) -> str:
     from urllib.parse import quote
     return f"otpauth://totp/AirspaceCommand:{quote(email)}?secret={secret_b32}&issuer=AirspaceCommand"

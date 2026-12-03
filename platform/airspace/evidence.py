@@ -12,7 +12,7 @@ import uuid
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from . import audit
+from . import audit, crypto
 from .auth import Principal
 from .config import Settings
 from .crypto import DecryptError, aad
@@ -88,10 +88,13 @@ def verify_signature(s: Settings, r: dict, tenant_id: str) -> bool:
         return False
 
 
-def create_export_grant(db: DB, tenant_id: str, evidence_id: str, user_id: str, now: int) -> str:
+def create_export_grant(db: DB, tenant_id: str, evidence_id: str, user_id: str, now: int, approval_id: str | None = None) -> str:
+    """A one-time download grant for `user_id`. With an approval id, the raw grant is also kept sealed (AES-GCM, bound
+    to tenant + approval) so the requester can collect it later; the database otherwise stores only its hash."""
     raw = "eg_" + secrets.token_urlsafe(24)
-    db.x("INSERT INTO export_grants (id_hash, tenant_id, evidence_id, user_id, expires_at) VALUES (?, ?, ?, ?, ?)",
-         (hashlib.sha256(raw.encode()).hexdigest(), tenant_id, evidence_id, user_id, now + 600))
+    sealed = crypto.active().encrypt_field(raw, crypto.aad("export_grants.sealed", tenant_id, approval_id)) if approval_id else None
+    db.x("INSERT INTO export_grants (id_hash, tenant_id, evidence_id, user_id, expires_at, approval_id, sealed) VALUES (?, ?, ?, ?, ?, ?, ?)",
+         (hashlib.sha256(raw.encode()).hexdigest(), tenant_id, evidence_id, user_id, now + 600, approval_id, sealed))
     return raw
 
 

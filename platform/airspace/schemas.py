@@ -31,6 +31,13 @@ class LoginIn(Strict):
     challenge: ChallengeIn | None = None
 
 
+class EnrollIn(Strict):
+    email: Email
+    password: Annotated[str, StringConstraints(min_length=1, max_length=256)]
+    enrollment_code: Annotated[str, StringConstraints(pattern=r"^en_[A-Za-z0-9_-]{20,64}$")]
+    challenge: ChallengeIn | None = None
+
+
 class RefreshIn(Strict):
     refresh_token: Annotated[str, StringConstraints(pattern=r"^rt_[A-Za-z0-9_-]{20,100}$")]
 

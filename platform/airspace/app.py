@@ -153,6 +153,10 @@ def create_app(settings: Settings | None = None) -> Starlette:
         return out("login", res)
 
     @public
+    async def enroll(req, db):
+        return out("enroll", sessions.enroll_totp(s, db, await body_json(req), client_ip(req)))
+
+    @public
     async def refresh(req, db):
         body = await body_json(req)
         if cookie_mode(req):
@@ -245,7 +249,8 @@ def create_app(settings: Settings | None = None) -> Starlette:
 
     @authed
     async def appr_list(req, db, p):
-        return out("approval_list", {"items": approvals.list_pending(db, p)})
+        qp = req.query_params
+        return out("approval_list", approvals.list_pending(db, p, qp.get("limit", approvals.MAX_PAGE), qp.get("cursor")))
 
     @authed
     async def appr_approve(req, db, p):
@@ -255,10 +260,15 @@ def create_app(settings: Settings | None = None) -> Starlette:
     async def appr_reject(req, db, p):
         return out("approval_decide", approvals.decide(s, db, p, path_id(req, "approval_id"), False))
 
+    @authed
+    async def appr_grant(req, db, p):
+        return out("export_grant", approvals.fetch_export_grant(db, p, path_id(req, "approval_id")))
+
     # ---------- admin ----------
     @authed
     async def users_create(req, db, p):
-        return out("user_create", admin.create_user(s, db, p, await body_json(req)), 201)
+        res = admin.create_user(s, db, p, await body_json(req))
+        return out("user_create", res, 202 if res["status"] == "pending_approval" else 201)
 
     @authed
     async def devices_create(req, db, p):
@@ -330,6 +340,7 @@ def create_app(settings: Settings | None = None) -> Starlette:
         Route("/healthz", healthz, methods=["GET"]),
         Route("/api/v1/auth/challenge", auth_challenge, methods=["POST"]),
         Route("/api/v1/auth/login", login, methods=["POST"]),
+        Route("/api/v1/auth/enroll", enroll, methods=["POST"]),
         Route("/api/v1/auth/refresh", refresh, methods=["POST"]),
         Route("/api/v1/auth/logout", logout, methods=["POST"]),
         Route("/api/v1/me", me, methods=["GET"]),
@@ -348,6 +359,7 @@ def create_app(settings: Settings | None = None) -> Starlette:
         Route("/api/v1/approvals", appr_list, methods=["GET"]),
         Route("/api/v1/approvals/{approval_id}/approve", appr_approve, methods=["POST"]),
         Route("/api/v1/approvals/{approval_id}/reject", appr_reject, methods=["POST"]),
+        Route("/api/v1/approvals/{approval_id}/grant", appr_grant, methods=["POST"]),
         Route("/api/v1/users", users_create, methods=["POST"]),
         Route("/api/v1/devices", devices_create, methods=["POST"]),
         Route("/api/v1/api-tokens", tokens_create, methods=["POST"]),
