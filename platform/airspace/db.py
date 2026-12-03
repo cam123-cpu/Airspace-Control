@@ -250,11 +250,13 @@ ALTER TABLE export_grants ADD COLUMN sealed TEXT;
 class DB:
     """Thin wrapper: one connection per request/unit of work. Only literal SQL + bound params."""
 
-    def __init__(self, path: str):
-        self.conn = sqlite3.connect(path, timeout=10, isolation_level=None, check_same_thread=False)
+    BUSY_MS = 2000      # request paths wait at most this long for the write lock, then answer 503 + Retry-After
+
+    def __init__(self, path: str, busy_ms: int | None = None):
+        busy = self.BUSY_MS if busy_ms is None else busy_ms
+        self.conn = sqlite3.connect(path, timeout=busy / 1000, isolation_level=None, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA foreign_keys = ON")
-        self.conn.execute("PRAGMA busy_timeout = 10000")
+        self.conn.execute("PRAGMA foreign_keys = ON")     # the connect timeout above is SQLite's busy_timeout
         self.conn.execute("PRAGMA secure_delete = ON")
 
     def q(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
@@ -288,7 +290,7 @@ _migrate_lock = threading.Lock()
 
 def migrate(path: str) -> None:
     with _migrate_lock:
-        db = DB(path)
+        db = DB(path, busy_ms=10_000)
         try:
             db.conn.execute("PRAGMA journal_mode = WAL")
             db.conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")

@@ -10,6 +10,8 @@ import secrets
 import sys
 import time
 
+import anyio
+
 from . import net
 from .config import Settings
 
@@ -76,6 +78,7 @@ class HardeningMiddleware:
         async def send_wrapped(message):
             if message["type"] == "http.response.start":
                 status_holder["status"] = message["status"]
+                status_holder["started"] = True
                 hs = [(k, v) for k, v in message.get("headers", []) if k.lower() not in {h for h, _ in SECURITY_HEADERS}]
                 hs += SECURITY_HEADERS + [(b"x-request-id", rid.encode())]
                 if allowed_origin:
@@ -83,9 +86,10 @@ class HardeningMiddleware:
                 message = {**message, "headers": hs}
             await send(message)
 
-        async def error(status: int, code: str):
+        async def error(status: int, code: str, extra_headers: list | None = None):
             body = json.dumps({"error": code, "request_id": rid}).encode()
-            await send_wrapped({"type": "http.response.start", "status": status, "headers": [(b"content-type", b"application/json")]})
+            await send_wrapped({"type": "http.response.start", "status": status,
+                                "headers": [(b"content-type", b"application/json")] + (extra_headers or [])})
             await send_wrapped({"type": "http.response.body", "body": body})
 
         # HTTPS only: plain-http requests are refused (the scheme comes from a trusted proxy's X-Forwarded-Proto
@@ -106,7 +110,7 @@ class HardeningMiddleware:
             return await send_wrapped({"type": "http.response.body", "body": b""})
 
         cl = headers.get("content-length")
-        if cl is not None and (not cl.isdigit() or int(cl) > limit):
+        if cl is not None and (not (cl.isascii() and cl.isdigit()) or int(cl) > limit):
             return await error(413, "payload_too_large")
 
         received = {"n": 0}
@@ -120,7 +124,12 @@ class HardeningMiddleware:
             return msg
 
         try:
-            await self.app(scope, receive_limited, send_wrapped)
+            # Request timeout (audit M3): handlers run in worker threads that are abandoned on cancel, so a request
+            # stuck on a lock or a slow upstream frees its client after request_timeout_s instead of hanging.
+            with anyio.move_on_after(self.s.request_timeout_s) as deadline:
+                await self.app(scope, receive_limited, send_wrapped)
+            if deadline.cancelled_caught and status_holder.get("started") is None:
+                await error(503, "request_timeout", [(b"retry-after", b"2")])
         except _TooLarge:
             await error(413, "payload_too_large")
         except Exception as e:  # never leak internals

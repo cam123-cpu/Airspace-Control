@@ -170,6 +170,8 @@ class HostedCaptchaVerifier:
             raise ValueError("unknown provider")
         self.kind = kind
 
+    TIMEOUT_S = 3       # runs in a worker thread (audit M4), and a slow provider fails closed after this
+
     def verify(self, s: Settings, db: DB, payload: dict, ip: str) -> bool:
         token = payload.get("token", "")
         if not isinstance(token, str) or not 1 <= len(token) <= 2048:
@@ -178,7 +180,7 @@ class HostedCaptchaVerifier:
         req = urllib.request.Request(self.ENDPOINTS[self.kind], data=data, method="POST",
                                      headers={"content-type": "application/x-www-form-urlencoded"})
         try:
-            with urllib.request.urlopen(req, timeout=5) as r:  # nosec B310: fixed https provider URL, not user input
+            with urllib.request.urlopen(req, timeout=self.TIMEOUT_S) as r:  # nosec B310: fixed https provider URL, not user input
                 body = json.loads(r.read(65536))
         except (OSError, ValueError):
             return False                       # provider unreachable: fail closed

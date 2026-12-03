@@ -70,6 +70,10 @@ class Settings:
     pow_ttl_s: int = 120
     # responses: in strict mode an unexpected output field is a server error (used in tests/CI)
     strict_outputs: bool = False
+    # resilience (audit M3/M4): a request that runs longer than this gets 503 + Retry-After; device ingest runs
+    # on its own, smaller pool of worker threads
+    request_timeout_s: float = 15.0
+    ingest_threads: int = 8
 
     @property
     def production(self) -> bool:
@@ -113,6 +117,8 @@ def load_settings() -> Settings:
     if s.challenge_provider != "pow" and not s.challenge_secret:
         raise ConfigError("a hosted challenge provider needs AIRSPACE_CHALLENGE_SECRET")
     s.pow_difficulty = max(8, min(24, int(_env("AIRSPACE_POW_DIFFICULTY", "18") or "18")))
+    s.request_timeout_s = max(1.0, min(120.0, float(_env("AIRSPACE_REQUEST_TIMEOUT_S", "15") or "15")))
+    s.ingest_threads = max(1, min(32, int(_env("AIRSPACE_INGEST_THREADS", "8") or "8")))
 
     data_keys = _env("AIRSPACE_DATA_KEYS")         # "kid2:<base64 32 bytes>,kid1:<...>" newest first
     if data_keys:

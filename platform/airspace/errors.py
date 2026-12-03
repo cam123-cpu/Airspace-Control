@@ -4,6 +4,7 @@
 class AppError(Exception):
     status = 400
     code = "bad_request"
+    retry_after = 0                        # seconds, sent as Retry-After when set
 
     def __init__(self, message: str = "", extra: dict | None = None):
         super().__init__(message or self.code)
@@ -29,6 +30,12 @@ class ForbiddenErr(AppError):
 
 class TooMany(AppError):
     status, code = 429, "rate_limited"
+    retry_after = 1
+
+
+class Unavailable(AppError):
+    status, code = 503, "busy"             # e.g. the database write lock wasn't free within busy_timeout
+    retry_after = 1
 
 
 class ChallengeRequired(AppError):

@@ -4,7 +4,11 @@ import ipaddress
 
 import json
 import re
-from typing import Awaitable, Callable
+import sqlite3
+from typing import Callable
+
+import anyio
+import anyio.to_thread
 
 from pydantic import ValidationError
 from starlette.applications import Starlette
@@ -18,7 +22,7 @@ from . import admin, alerts, approvals, audit, challenge, crypto, evidence, inge
 from .auth import AuthError, Principal, principal_from_access_token
 from .config import Settings, load_settings
 from .db import DB, migrate
-from .errors import AppError, ForbiddenErr, Invalid, TooMany, Unauthorized
+from .errors import AppError, ForbiddenErr, Invalid, TooMany, Unauthorized, Unavailable
 from .outputs import trim
 from .security_headers import jlog
 from .ratelimit import check
@@ -47,10 +51,10 @@ def create_app(settings: Settings | None = None) -> Starlette:
             jlog(level="warn", event="response_fields_dropped", route=name, fields=dropped[:10])
         return JSONResponse(body, status_code=status, headers=headers)
 
-    async def body_json(req: Request) -> dict:
+    def body_json(req: Request) -> dict:
         if req.headers.get("content-type", "").split(";")[0].strip() != "application/json":
             raise Invalid("content-type must be application/json")
-        raw = await req.body()
+        raw = req.state.raw_body                 # read on the event loop by the route wrapper
         try:
             data = json.loads(raw, parse_constant=_reject_constant, object_pairs_hook=_no_duplicate_keys)
         except (ValueError, RecursionError):
@@ -65,41 +69,50 @@ def create_app(settings: Settings | None = None) -> Starlette:
             raise Invalid("bad id")
         return v
 
-    def authed(handler: Callable[[Request, DB, Principal], Awaitable[Response]]):
-        async def wrapper(req: Request) -> Response:
-            db = DB(s.db_path)
+    # Audit M4: handlers are plain functions. The wrapper reads the body on the event loop, then runs everything
+    # that blocks (SQLite, scrypt, the hosted-CAPTCHA call, audit verification) in a worker thread, so one slow
+    # request no longer stalls every tenant. The thread owns its DB connection from open to close.
+    def _guarded(run: Callable[[DB], Response]) -> Response:
+        db = DB(s.db_path)
+        try:
+            return run(db)
+        except Forbidden:
+            return _err(ForbiddenErr())
+        except ValidationError:
+            return _err(Invalid("input failed validation"))
+        except AppError as e:
+            return _err(e)
+        except sqlite3.OperationalError as e:
+            if _db_busy(e):                      # lock wait exceeded busy_timeout: tell the client to come back
+                return _err(Unavailable("database busy, retry shortly"))
+            raise
+        finally:
+            db.close()
+
+    async def _in_thread(req: Request, run: Callable[[DB], Response], limiter=None) -> Response:
+        req.state.raw_body = await req.body()
+        return await anyio.to_thread.run_sync(_guarded, run, abandon_on_cancel=True, limiter=limiter)
+
+    def authed(handler: Callable[[Request, DB, Principal], Response]):
+        def run(req: Request, db: DB) -> Response:
+            auth = req.headers.get("authorization", "")
+            if not auth.startswith("Bearer ") or len(auth) > 4096:
+                raise Unauthorized()
             try:
-                auth = req.headers.get("authorization", "")
-                if not auth.startswith("Bearer ") or len(auth) > 4096:
-                    raise Unauthorized()
-                try:
-                    p = principal_from_access_token(s, db, auth[7:].strip())
-                except AuthError:
-                    raise Unauthorized()
-                if not check("api_user", p.id):
-                    raise TooMany()
-                return await handler(req, db, p)
-            except Forbidden:
-                return _err(ForbiddenErr())
-            except ValidationError:
-                return _err(Invalid("input failed validation"))
-            except AppError as e:
-                return _err(e)
-            finally:
-                db.close()
+                p = principal_from_access_token(s, db, auth[7:].strip())
+            except AuthError:
+                raise Unauthorized()
+            if not check("api_user", p.id):
+                raise TooMany()
+            return handler(req, db, p)
+
+        async def wrapper(req: Request) -> Response:
+            return await _in_thread(req, lambda db: run(req, db))
         return wrapper
 
-    def public(handler: Callable[[Request, DB], Awaitable[Response]]):
+    def public(handler: Callable[[Request, DB], Response]):
         async def wrapper(req: Request) -> Response:
-            db = DB(s.db_path)
-            try:
-                return await handler(req, db)
-            except ValidationError:
-                return _err(Invalid("input failed validation"))
-            except AppError as e:
-                return _err(e)
-            finally:
-                db.close()
+            return await _in_thread(req, lambda db: handler(req, db))
         return wrapper
 
     # ---------- auth ----------
@@ -137,12 +150,12 @@ def create_app(settings: Settings | None = None) -> Starlette:
         return req.headers.get("x-session-mode", "").lower() == "cookie"
 
     @public
-    async def auth_challenge(req, db):
+    def auth_challenge(req, db):
         return out("challenge", challenge.issue_pow(s, client_ip(req)))
 
     @public
-    async def login(req, db):
-        body = await body_json(req)
+    def login(req, db):
+        body = body_json(req)
         if cookie_mode(req):
             require_allowed_origin(req)            # login CSRF: a foreign site can't plant a session
         res = sessions.login(s, db, body, client_ip(req))
@@ -153,12 +166,12 @@ def create_app(settings: Settings | None = None) -> Starlette:
         return out("login", res)
 
     @public
-    async def enroll(req, db):
-        return out("enroll", sessions.enroll_totp(s, db, await body_json(req), client_ip(req)))
+    def enroll(req, db):
+        return out("enroll", sessions.enroll_totp(s, db, body_json(req), client_ip(req)))
 
     @public
-    async def refresh(req, db):
-        body = await body_json(req)
+    def refresh(req, db):
+        body = body_json(req)
         if cookie_mode(req):
             if body:
                 raise Invalid("cookie sessions send an empty JSON body")
@@ -169,8 +182,8 @@ def create_app(settings: Settings | None = None) -> Starlette:
         return out("refresh", sessions.refresh(s, db, body, client_ip(req)))
 
     @public
-    async def logout(req, db):
-        body = await body_json(req)
+    def logout(req, db):
+        body = body_json(req)
         if cookie_mode(req):
             if body:
                 raise Invalid("cookie sessions send an empty JSON body")
@@ -179,30 +192,30 @@ def create_app(settings: Settings | None = None) -> Starlette:
         return out("logout", sessions.logout(db, body))
 
     @authed
-    async def me(req, db, p):
+    def me(req, db, p):
         return out("me", {"id": p.id, "tenant_id": p.tenant_id, "role": p.role})
 
     # ---------- read ----------
     @authed
-    async def sites(req, db, p):
+    def sites(req, db, p):
         return out("sites", {"items": alerts.list_sites(db, p)})
 
     @authed
-    async def sensors(req, db, p):
+    def sensors(req, db, p):
         return out("sensors", {"items": alerts.site_sensors(db, p, path_id(req, "site_id"))})
 
     @authed
-    async def alert_list(req, db, p):
+    def alert_list(req, db, p):
         qp = req.query_params
         return out("alert_list", alerts.list_alerts(db, p, qp.get("status"), qp.get("site_id") if qp.get("site_id") and _ID.match(qp.get("site_id")) else None,
                                                     qp.get("limit", 50), qp.get("cursor")))
 
     @authed
-    async def alert_get(req, db, p):
+    def alert_get(req, db, p):
         return out("alert_get", alerts.get_alert(db, p, path_id(req, "alert_id")))
 
     @authed
-    async def tracks(req, db, p):
+    def tracks(req, db, p):
         qp = req.query_params
         site = qp.get("site_id", "")
         if not _ID.match(site):
@@ -211,88 +224,88 @@ def create_app(settings: Settings | None = None) -> Starlette:
 
     # ---------- alert actions ----------
     @authed
-    async def alert_ack(req, db, p):
+    def alert_ack(req, db, p):
         return out("alert_ack", alerts.acknowledge(db, p, path_id(req, "alert_id")))
 
     @authed
-    async def alert_resolve(req, db, p):
+    def alert_resolve(req, db, p):
         from .schemas import ResolveIn
-        b = ResolveIn.model_validate(await body_json(req))
+        b = ResolveIn.model_validate(body_json(req))
         return out("alert_resolve", alerts.resolve(db, p, path_id(req, "alert_id"), b.note))
 
     @authed
-    async def alert_hold(req, db, p):
-        b = await body_json(req)
+    def alert_hold(req, db, p):
+        b = body_json(req)
         if set(b) != {"hold"} or not isinstance(b["hold"], bool):
             raise Invalid("expected {\"hold\": true|false}")
         return out("alert_hold", alerts.set_legal_hold(db, p, path_id(req, "alert_id"), b["hold"]))
 
     @authed
-    async def alert_mcp_confirm(req, db, p):
+    def alert_mcp_confirm(req, db, p):
         return out("mcp_confirmation", alerts.new_mcp_confirmation(db, p, path_id(req, "alert_id")))
 
     # ---------- evidence ----------
     @authed
-    async def ev_meta(req, db, p):
+    def ev_meta(req, db, p):
         return out("evidence_meta", evidence.metadata(s, db, p, path_id(req, "evidence_id")))
 
     @authed
-    async def ev_download(req, db, p):
+    def ev_download(req, db, p):
         data, ctype, fname = evidence.download(s, db, p, path_id(req, "evidence_id"), req.headers.get("x-export-grant", ""))
         return Response(data, media_type=ctype, headers={"content-disposition": f'attachment; filename="{fname}"',
                                                           "x-content-type-options": "nosniff"})
 
     # ---------- two-person approvals ----------
     @authed
-    async def appr_create(req, db, p):
-        return out("approval_create", approvals.request(s, db, p, await body_json(req)), 201)
+    def appr_create(req, db, p):
+        return out("approval_create", approvals.request(s, db, p, body_json(req)), 201)
 
     @authed
-    async def appr_list(req, db, p):
+    def appr_list(req, db, p):
         qp = req.query_params
         return out("approval_list", approvals.list_pending(db, p, qp.get("limit", approvals.MAX_PAGE), qp.get("cursor")))
 
     @authed
-    async def appr_approve(req, db, p):
+    def appr_approve(req, db, p):
         return out("approval_decide", approvals.decide(s, db, p, path_id(req, "approval_id"), True))
 
     @authed
-    async def appr_reject(req, db, p):
+    def appr_reject(req, db, p):
         return out("approval_decide", approvals.decide(s, db, p, path_id(req, "approval_id"), False))
 
     @authed
-    async def appr_grant(req, db, p):
+    def appr_grant(req, db, p):
         return out("export_grant", approvals.fetch_export_grant(db, p, path_id(req, "approval_id")))
 
     # ---------- admin ----------
     @authed
-    async def users_create(req, db, p):
-        res = admin.create_user(s, db, p, await body_json(req))
+    def users_create(req, db, p):
+        res = admin.create_user(s, db, p, body_json(req))
         return out("user_create", res, 202 if res["status"] == "pending_approval" else 201)
 
     @authed
-    async def users_disable(req, db, p):
+    def users_disable(req, db, p):
         return out("user_disable", admin.disable_user(db, p, path_id(req, "user_id")))
 
     @authed
-    async def devices_revoke(req, db, p):
+    def devices_revoke(req, db, p):
         return out("device_revoke", admin.revoke_device(db, p, path_id(req, "device_id")))
 
     @authed
-    async def devices_create(req, db, p):
-        return out("device_create", admin.register_device(db, p, await body_json(req)), 201)
+    def devices_create(req, db, p):
+        return out("device_create", admin.register_device(db, p, body_json(req)), 201)
 
     @authed
-    async def tokens_create(req, db, p):
-        return out("token_create", admin.create_api_token(db, p, await body_json(req)), 201)
+    def tokens_create(req, db, p):
+        return out("token_create", admin.create_api_token(db, p, body_json(req)), 201)
 
     @authed
-    async def tokens_revoke(req, db, p):
+    def tokens_revoke(req, db, p):
         return out("token_revoke", admin.revoke_api_token(db, p, path_id(req, "token_id")))
 
     # ---------- audit ----------
     @authed
-    async def audit_list(req, db, p):
+    def audit_list(req, db, p):
         require(p, "audit.read")
         tid = _audit_tenant(req, p)
         try:
@@ -303,7 +316,7 @@ def create_app(settings: Settings | None = None) -> Starlette:
         return out("audit_list", {"items": rows})
 
     @authed
-    async def audit_verify(req, db, p):
+    def audit_verify(req, db, p):
         require(p, "audit.verify")
         return out("audit_verify", audit.verify(db, _audit_tenant(req, p)))
 
@@ -316,30 +329,31 @@ def create_app(settings: Settings | None = None) -> Starlette:
         return p.tenant_id or ""
 
     # ---------- device ingest (signed) ----------
+    def ingest_handler(req: Request, db: DB) -> Response:
+        raw = req.state.raw_body
+        hdrs = {k.lower(): v for k, v in req.headers.items()}
+        dev, site = ingest.verify_device(s, db, req.method, req.url.path + ("?" + req.url.query if req.url.query else ""), hdrs, raw)
+        if req.url.path == "/ingest/v1/telemetry":
+            try:
+                data = json.loads(raw, parse_constant=_reject_constant, object_pairs_hook=_no_duplicate_keys)
+            except (ValueError, RecursionError):
+                raise Invalid("malformed JSON")
+            if not isinstance(data, dict) or not json_depth_ok(data, s.max_json_depth):
+                raise Invalid("bad JSON")
+            return out("ingest_telemetry", ingest.ingest_telemetry(db, dev, site, data, req.headers.get("idempotency-key")), 202)
+        alert_id = req.query_params.get("alert_id", "")
+        if not _ID.match(alert_id):
+            raise Invalid("alert_id required")
+        return out("ingest_evidence", evidence.store(s, db, dev, site, alert_id, raw), 201)
+
+    ingest_slots: dict = {}
+
     async def ingest_route(req: Request) -> Response:
-        db = DB(s.db_path)
-        try:
-            raw = await req.body()
-            hdrs = {k.lower(): v for k, v in req.headers.items()}
-            dev, site = ingest.verify_device(s, db, req.method, req.url.path + ("?" + req.url.query if req.url.query else ""), hdrs, raw)
-            if req.url.path == "/ingest/v1/telemetry":
-                try:
-                    data = json.loads(raw, parse_constant=_reject_constant, object_pairs_hook=_no_duplicate_keys)
-                except (ValueError, RecursionError):
-                    raise Invalid("malformed JSON")
-                if not isinstance(data, dict) or not json_depth_ok(data, s.max_json_depth):
-                    raise Invalid("bad JSON")
-                return out("ingest_telemetry", ingest.ingest_telemetry(db, dev, site, data, req.headers.get("idempotency-key")), 202)
-            alert_id = req.query_params.get("alert_id", "")
-            if not _ID.match(alert_id):
-                raise Invalid("alert_id required")
-            return out("ingest_evidence", evidence.store(s, db, dev, site, alert_id, raw), 201)
-        except ValidationError:
-            return _err(Invalid("input failed validation"))
-        except AppError as e:
-            return _err(e)
-        finally:
-            db.close()
+        # device ingest gets its own, smaller share of worker threads: a flood of telemetry can't take the
+        # threads that operators' API requests need
+        if "limiter" not in ingest_slots:
+            ingest_slots["limiter"] = anyio.CapacityLimiter(s.ingest_threads)
+        return await _in_thread(req, lambda db: ingest_handler(req, db), ingest_slots["limiter"])
 
     async def healthz(req: Request) -> Response:
         return out("healthz", {"ok": True})
@@ -409,8 +423,15 @@ def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
     return d
 
 
+def _db_busy(e: sqlite3.OperationalError) -> bool:
+    msg = str(e).lower()
+    return "locked" in msg or "busy" in msg
+
+
 def _err(e: AppError) -> JSONResponse:
     body = {"error": e.code, "message": e.message if e.status < 500 else e.code}
     if "challenge" in e.extra:
         body["challenge"] = e.extra["challenge"]
-    return JSONResponse(trim("error", body)[0], status_code=e.status)
+    retry = e.extra.get("retry_after", e.retry_after)
+    headers = {"retry-after": str(int(retry))} if retry else None
+    return JSONResponse(trim("error", body)[0], status_code=e.status, headers=headers)
