@@ -24,7 +24,8 @@ def purge(s: Settings, db: DB, now: int | None = None) -> dict:
             db.x("DELETE FROM confirmations WHERE tenant_id = ? AND expires_at < ?", (t["id"], now))
             na = db.x("DELETE FROM alerts WHERE tenant_id = ? AND created_at < ? AND legal_hold = 0 AND status = 'resolved' "
                       "AND id NOT IN (SELECT alert_id FROM evidence WHERE tenant_id = ?)", (t["id"], cutoff, t["id"]))
-            nt = db.x("DELETE FROM tracks WHERE tenant_id = ? AND observed_at < ?", (t["id"], cutoff))
+            # by arrival time (audit L3): observed_at comes from the device and could be set far in the future
+            nt = db.x("DELETE FROM tracks WHERE tenant_id = ? AND created_at < ?", (t["id"], cutoff))
             audit.append(db, t["id"], "system:retention", "retention.purge", t["id"], {"tracks": nt, "alerts": na, "evidence": ne, "cutoff": cutoff}, now)
         for f in files:
             delete_file(s, f["storage_key"])

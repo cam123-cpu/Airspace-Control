@@ -312,10 +312,7 @@ def create_app(settings: Settings | None = None) -> Starlette:
     def audit_list(req, db, p):
         require(p, "audit.read")
         tid = _audit_tenant(req, p)
-        try:
-            after = int(req.query_params.get("after", 0))
-        except ValueError:
-            raise Invalid("bad after")
+        after = alerts.nonneg_int(req.query_params.get("after", 0), "after")
         rows = db.q("SELECT seq, ts, actor, action, target, detail, hash FROM audit_log WHERE tenant_id = ? AND seq > ? ORDER BY seq LIMIT 200", (tid, after))
         return out("audit_list", {"items": rows})
 

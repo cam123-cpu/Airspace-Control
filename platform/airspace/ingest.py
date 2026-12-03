@@ -29,6 +29,7 @@ from .schemas import TelemetryIn
 _NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{22,64}$")
 _DEV_RE = re.compile(r"^[A-Za-z0-9_-]{6,64}$")
 _IDEM_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+FUTURE_SKEW_S = 60
 
 
 def b64u_decode(s: str) -> bytes:
@@ -44,7 +45,8 @@ def canonical(method: str, target: str, ts: str, nonce: str, body: bytes) -> byt
 def verify_device(s: Settings, db: DB, method: str, path: str, headers: dict[str, str], body: bytes, now: int | None = None) -> tuple[Principal, str]:
     now = int(now or time.time())
     dev_id, ts, nonce, sig = (headers.get("x-device-id", ""), headers.get("x-timestamp", ""), headers.get("x-nonce", ""), headers.get("x-signature", ""))
-    if not (_DEV_RE.match(dev_id) and ts.isdigit() and len(ts) <= 12 and _NONCE_RE.match(nonce) and 40 <= len(sig) <= 120):
+    # isascii: str.isdigit() also accepts e.g. superscript digits, which int() then rejects (audit L4: was a 500)
+    if not (_DEV_RE.match(dev_id) and ts.isascii() and ts.isdigit() and len(ts) <= 12 and _NONCE_RE.match(nonce) and 40 <= len(sig) <= 120):
         raise Unauthorized()
     if abs(now - int(ts)) > s.clock_skew_s:
         raise Unauthorized()
@@ -79,6 +81,9 @@ def ingest_telemetry(db: DB, dev: Principal, site_id: str, body: dict, idem_key:
         prior = db.one("SELECT response FROM idempotency WHERE tenant_id = ? AND device_id = ? AND key = ?", (dev.tenant_id, dev.id, idem_key))
         if prior:
             return json.loads(prior["response"])
+    # audit L3: a track stamped in the future sorts first in every view and outlives retention; allow clock skew only
+    if any(t.observed_at > now + FUTURE_SKEW_S for t in payload.tracks):
+        raise Invalid("observed_at is in the future")
     if payload.tracks:
         # audit M3: tracks per minute per tenant; burst is a tenth of a minute's allowance (never below one full batch)
         per_min = float(quotas.for_tenant(db, dev.tenant_id)["tracks_per_min"])

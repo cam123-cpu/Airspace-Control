@@ -26,21 +26,29 @@ def _open(r: dict, tenant_id: str) -> dict:
             r[col] = "[unreadable: integrity check failed]"
     return r
 
+def nonneg_int(v: Any, name: str) -> int:
+    """A query parameter that must be a plain non-negative integer SQLite can store (audit L4: a 30-digit value
+    used to reach SQLite and fail with a 500)."""
+    s = str(v if v not in (None, "") else 0)
+    if not (s.isascii() and s.isdigit() and len(s) <= 18):
+        raise Invalid(f"bad {name}")
+    return int(s)
+
+
 def _limit(n: Any) -> int:
-    try:
-        n = int(n)
-    except (TypeError, ValueError):
+    s = str(n)
+    if not (s.isascii() and s.isdigit() and len(s) <= 6):
         raise Invalid("limit must be an integer")
-    return max(1, min(MAX_PAGE, n))
+    return max(1, min(MAX_PAGE, int(s)))
 
 
 def _cursor(c: Any) -> int:
     if c in (None, ""):
         return 2 ** 62
-    try:
-        v = int(c)
-    except (TypeError, ValueError):
+    s = str(c)
+    if not (s.isascii() and s.isdigit() and len(s) <= 19):
         raise Invalid("bad cursor")
+    v = int(s)
     if not 0 < v < 2 ** 62:
         raise Invalid("bad cursor")
     return v
@@ -148,10 +156,7 @@ def set_legal_hold(db: DB, p: Principal, alert_id: str, hold: bool, now: int | N
 
 def list_tracks(db: DB, p: Principal, site_id: str, since: Any = 0, limit: Any = 100) -> list[dict]:
     require(p, "tracks.read")
-    try:
-        since_i = int(since or 0)
-    except (TypeError, ValueError):
-        raise Invalid("bad since")
+    since_i = nonneg_int(since, "since")
     if not db.one("SELECT id FROM sites WHERE tenant_id = ? AND id = ?", (p.tenant_id, site_id)):
         raise NotFound()
     return db.q("SELECT id, ext_track_id, cls, confidence, x, y, z, observed_at FROM tracks WHERE tenant_id = ? AND site_id = ? AND observed_at >= ? "

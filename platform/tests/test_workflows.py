@@ -167,7 +167,7 @@ def test_retention_purges_but_respects_legal_hold(env, new_alert):
         env.post(f"/api/v1/alerts/{aid}/resolve", headers=env.h(env.A, "operator"), json={"note": "handled"})
     db = env.db()
     db.x("UPDATE alerts SET created_at = ? WHERE id IN (?, ?)", (old, a_keep, a_purge))
-    db.x("UPDATE tracks SET observed_at = ? WHERE tenant_id = ?", (old, env.A.id))
+    db.x("UPDATE tracks SET created_at = ? WHERE tenant_id = ?", (old, env.A.id))     # purged by arrival time (L3)
     db.close()
     assert env.post(f"/api/v1/alerts/{a_keep}/legal-hold", headers=env.h(env.A, "tenant_admin"), json={"hold": True}).status_code == 200
     db = env.db()

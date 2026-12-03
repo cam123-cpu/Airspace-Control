@@ -166,3 +166,38 @@ def test_alert_threshold_is_applied(env):
         assert sev == ["suspect", "alert", "spoof"]
     finally:
         _approved(env, env.B, {"action": "set_alert_threshold", "site_id": env.B.site, "threshold": 0.85})
+
+
+# ---------- audit L3 / L4 ----------
+def test_future_dated_tracks_rejected_and_purged_by_arrival(env):
+    def body(ts):
+        return json.dumps({"tracks": [{"ext_track_id": "FUT", "cls": "drone", "confidence": 0.5, "x": 0.0, "y": 0.0, "z": 0.0,
+                                       "observed_at": ts}]}).encode()
+    assert env.signed(env.A, P, body(4_000_000_000))[0].status_code == 422          # year 2096
+    assert env.signed(env.A, P, body(int(time.time()) + 600))[0].status_code == 422
+    assert env.signed(env.A, P, body(int(time.time()) + 30))[0].status_code == 202  # clock skew is fine
+    from airspace import retention
+    db = env.db()
+    db.x("UPDATE tracks SET observed_at = ?, created_at = ? WHERE tenant_id = ? AND ext_track_id = 'FUT'",
+         (4_000_000_000, int(time.time()) - 400 * 86400, env.A.id))
+    retention.purge(env.s, db)
+    assert db.one("SELECT COUNT(*) c FROM tracks WHERE tenant_id = ? AND ext_track_id = 'FUT'", (env.A.id,))["c"] == 0
+    db.close()
+
+
+def test_odd_numbers_are_client_errors_not_500(env):
+    h = env.h(env.A, "tenant_admin")
+    for path, params in (("/api/v1/tracks", {"site_id": env.A.site, "since": "1" * 30}),
+                         ("/api/v1/tracks", {"site_id": env.A.site, "since": "-5"}),
+                         ("/api/v1/tracks", {"site_id": env.A.site, "since": "²"}),
+                         ("/api/v1/audit", {"after": "9" * 30}),
+                         ("/api/v1/audit", {"after": "٣"}),
+                         ("/api/v1/alerts", {"limit": "²"}),
+                         ("/api/v1/alerts", {"cursor": "9" * 30})):
+        r = env.get(path, params=params, headers=h)
+        assert r.status_code == 422, (path, params, r.status_code)
+    # unauthenticated ingest with a superscript-digit timestamp
+    r = env.post(P, data=b"{}", headers={"X-Device-Id": env.A.device_id, "X-Timestamp": "²",   # the single byte 0xB2
+                                         "X-Nonce": "n" * 24, "X-Signature": "s" * 64, "Content-Type": "application/json"})
+    assert r.status_code == 401
+    assert env.get("/api/v1/tracks", params={"site_id": env.A.site, "since": "0"}, headers=h).status_code == 200
