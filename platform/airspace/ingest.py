@@ -76,23 +76,56 @@ def ingest_telemetry(db: DB, dev: Principal, site_id: str, body: dict, idem_key:
         if prior:
             return json.loads(prior["response"])
     created_alerts: list[str] = []
+    dropped = {"sensors": 0, "tracks": 0, "alerts": 0}
+    downgraded = 0
     with db.tx():
-        for sh in payload.sensors:
-            n = db.x("UPDATE sensors SET status = ?, last_seen = ? WHERE tenant_id = ? AND site_id = ? AND id = ?",
-                     (sh.status, now, dev.tenant_id, site_id, sh.sensor_id))
-            if n == 0:
+        site = db.one("SELECT alert_threshold FROM sites WHERE tenant_id = ? AND id = ?", (dev.tenant_id, site_id))
+        threshold = float(site["alert_threshold"]) if site else 1.0
+        enabled = {r["id"]: bool(r["enabled"]) for r in db.q("SELECT id, enabled FROM sensors WHERE tenant_id = ? AND site_id = ?",
+                                                                (dev.tenant_id, site_id))}
+
+        def accept(sensor_id: str | None, kind: str) -> bool:
+            """Audit M1: a sensor disabled through the two-person rule contributes nothing until it is re-enabled."""
+            if sensor_id is None:
+                return True
+            if sensor_id not in enabled:
                 raise Invalid("unknown sensor for this site")
+            if not enabled[sensor_id]:
+                dropped[kind] += 1
+                return False
+            return True
+
+        for sh in payload.sensors:
+            if accept(sh.sensor_id, "sensors"):
+                db.x("UPDATE sensors SET status = ?, last_seen = ? WHERE tenant_id = ? AND site_id = ? AND id = ?",
+                     (sh.status, now, dev.tenant_id, site_id, sh.sensor_id))
+        track_conf: dict[str, float] = {}
         for t in payload.tracks:
+            if not accept(t.sensor_id, "tracks"):
+                continue
+            track_conf[t.ext_track_id] = max(t.confidence, track_conf.get(t.ext_track_id, 0.0))
             db.x("INSERT INTO tracks (id, tenant_id, site_id, ext_track_id, cls, confidence, x, y, z, observed_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                  (uuid.uuid4().hex, dev.tenant_id, site_id, t.ext_track_id, t.cls, t.confidence, t.x, t.y, t.z, t.observed_at, now))
         for a in payload.alerts:
+            if not accept(a.sensor_id, "alerts"):
+                continue
+            # Audit M1: the site's alert_threshold (set through the two-person rule) decides what is an "alert".
+            # Below it, the alert is kept but filed as "suspect" (never silently dropped); spoof alerts are unaffected.
+            conf = a.confidence if a.confidence is not None else track_conf.get(a.ext_track_id)
+            severity = a.severity
+            if severity == "alert" and conf is not None and conf < threshold:
+                severity = "suspect"
+                downgraded += 1
             aid = uuid.uuid4().hex
             db.x("INSERT INTO alerts (id, tenant_id, site_id, ext_track_id, severity, title, remote_id_text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                 (aid, dev.tenant_id, site_id, a.ext_track_id, a.severity, a.title,
+                 (aid, dev.tenant_id, site_id, a.ext_track_id, severity, a.title,
                   crypto.active().encrypt_field(a.remote_id_text, crypto.aad("alerts.remote_id_text", dev.tenant_id, aid)), now))
             created_alerts.append(aid)
-            audit.append(db, dev.tenant_id, dev.actor, "alert.created", aid, {"severity": a.severity, "site": site_id}, now)
-        resp = {"accepted": {"sensors": len(payload.sensors), "tracks": len(payload.tracks), "alerts": len(payload.alerts)}, "alert_ids": created_alerts}
+            audit.append(db, dev.tenant_id, dev.actor, "alert.created", aid,
+                         {"severity": severity, "site": site_id, **({"below_threshold": True} if severity != a.severity else {})}, now)
+        resp = {"accepted": {"sensors": len(payload.sensors) - dropped["sensors"], "tracks": len(payload.tracks) - dropped["tracks"],
+                             "alerts": len(created_alerts)},
+                "alert_ids": created_alerts, "dropped_disabled_sensor": dropped, "below_threshold": downgraded}
         if idem_key is not None:
             db.x("INSERT INTO idempotency (tenant_id, device_id, key, response, created_at) VALUES (?, ?, ?, ?, ?)",
                  (dev.tenant_id, dev.id, idem_key, json.dumps(resp), now))

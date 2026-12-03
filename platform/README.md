@@ -69,6 +69,11 @@ operator accounts are created directly (201) and the creating admin receives the
 contains a TOTP seed for another person; the user gets it from `/api/v1/auth/enroll`. A tenant's second independent
 approver is added out of band with `python -m airspace.cli create-user --tenant ... --role supervisor`.
 
+Telemetry from a sensor disabled through the two-person rule is dropped and counted in `dropped_disabled_sensor`
+(sensor health entries always name a sensor; tracks and alerts may carry an optional `sensor_id`). An `alert` whose
+confidence (its own `confidence`, else the highest confidence of its track in the same payload) is below the site's
+`alert_threshold` is stored as `suspect` and counted in `below_threshold`; `spoof` alerts are never downgraded.
+
 Device signature: `Ed25519(METHOD\nPATH?QUERY\nTIMESTAMP\nNONCE\nsha256_hex(body))` (the full request target is signed) in `X-Signature`, with `X-Device-Id`, `X-Timestamp` (±60 s) and `X-Nonce` (single use); see `ingest.py`.
 
 ## Browser sessions

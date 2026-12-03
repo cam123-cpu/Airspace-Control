@@ -59,6 +59,7 @@ class TrackIn(Strict):
     y: Coord
     z: Annotated[float, Field(ge=-500, le=10_000, allow_inf_nan=False)]
     observed_at: Epoch
+    sensor_id: Id | None = None            # reporting sensor; data from a disabled sensor is dropped
 
 
 class AlertIn(Strict):
@@ -66,6 +67,8 @@ class AlertIn(Strict):
     severity: Literal["suspect", "alert", "spoof"]
     title: ShortText
     remote_id_text: Annotated[str, StringConstraints(max_length=200)] | None = None   # attacker-controlled over the air
+    confidence: Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)] | None = None   # else taken from the track
+    sensor_id: Id | None = None
 
 
 class TelemetryIn(Strict):
