@@ -13,6 +13,9 @@ cycler==0.12.1
 fonttools==4.67.0
 kiwisolver==1.5.1
 packaging==26.3
+pillow==13.0.0   # matplotlib dependency only; not imported by the simulator. CVE-2026-137940
+                 # (ImageMath INT32_MIN/-1 crash) affects <=13.0.0 with no fixed release yet;
+                 # bump to 13.1.0 and drop the pip-audit ignore in security.yml once it ships.
 pyparsing==3.3.3
 python-dateutil==2.9.0.post0
 six==1.17.0
